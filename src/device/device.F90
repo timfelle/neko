@@ -1349,6 +1349,10 @@ contains
 
     device_get_ptr_r1 = C_NULL_PTR
 
+    ! A zero-size array has no device memory and is never associated,
+    ! see device_alloc and device_associate
+    if (size(x) .eq. 0) return
+
     select type (x)
     type is (integer)
        htbl_ptr_h%ptr = c_loc(x)
@@ -1376,6 +1380,10 @@ contains
     type(c_ptr) :: device_get_ptr_r2
 
     device_get_ptr_r2 = C_NULL_PTR
+
+    ! A zero-size array has no device memory and is never associated,
+    ! see device_alloc and device_associate
+    if (size(x) .eq. 0) return
 
     select type (x)
     type is (integer)
@@ -1405,6 +1413,10 @@ contains
 
     device_get_ptr_r3 = C_NULL_PTR
 
+    ! A zero-size array has no device memory and is never associated,
+    ! see device_alloc and device_associate
+    if (size(x) .eq. 0) return
+
     select type (x)
     type is (integer)
        htbl_ptr_h%ptr = c_loc(x)
@@ -1432,6 +1444,10 @@ contains
     type(c_ptr) :: device_get_ptr_r4
 
     device_get_ptr_r4 = C_NULL_PTR
+
+    ! A zero-size array has no device memory and is never associated,
+    ! see device_alloc and device_associate
+    if (size(x) .eq. 0) return
 
     select type (x)
     type is (integer)
