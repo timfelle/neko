@@ -232,6 +232,7 @@ EXTRA_DIST = \
 	restart_consistency/restart_consistency_test\
 	filter/test_pde_filter.pf\
 	filter/filter_test\
+	htable/test_htable_r4.pf\
 	templates/parallel/test_parallel.pf\
 	templates/parallel/parallel_test\
 	checkpoint_payload/test_checkpoint_payload.pf\
