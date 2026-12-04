@@ -73,6 +73,11 @@
   their parameters, so `fluid%params` and `scalar%params` are removed. Their
   `set_initial_condition` and the scalars' `set_initial_conditions` instead
   take the parameters as the first argument after `this`.
+- `checkneko` and the source-term schema now reject keys that a Brinkman
+  source term never reads but used to ignore: `distance_transform`, `cache`,
+  `cache_file` and `mesh_transform` on `point_zone`, `field` and `file`, and
+  `file_name`, `field_name` and `file_index` on `boundary_mesh`, `point_zone`
+  and `field`. Remove these keys from cases that fail validation.
 
 ## Develop
 
