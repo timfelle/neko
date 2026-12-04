@@ -110,6 +110,8 @@ module device
   end interface device_deassociate
 
   !> Return the device pointer for an associated Fortran array
+  !! @note A zero-size array, as a field of a rank without elements, has
+  !! no device memory and gives C_NULL_PTR on every backend
   interface device_get_ptr
      module procedure device_get_ptr_r1, device_get_ptr_r2, &
           device_get_ptr_r3, device_get_ptr_r4
@@ -1351,6 +1353,10 @@ contains
   end function device_associated_r4
 
   !> Return the device pointer for an associated Fortran rank 1 array
+  !! @param x Host array, which must be associated with a device pointer
+  !! unless it has zero size
+  !! @return The device pointer of @a x, or C_NULL_PTR if @a x has zero
+  !! size, as such an array has no device memory
   function device_get_ptr_r1(x)
     class(*), intent(in), target :: x(:)
     type(h_cptr_t) :: htbl_ptr_h, htbl_ptr_d
@@ -1383,6 +1389,10 @@ contains
   end function device_get_ptr_r1
 
   !> Return the device pointer for an associated Fortran rank 2 array
+  !! @param x Host array, which must be associated with a device pointer
+  !! unless it has zero size
+  !! @return The device pointer of @a x, or C_NULL_PTR if @a x has zero
+  !! size, as such an array has no device memory
   function device_get_ptr_r2(x)
     class(*), intent(in), target :: x(:,:)
     type(h_cptr_t) :: htbl_ptr_h, htbl_ptr_d
@@ -1415,6 +1425,10 @@ contains
   end function device_get_ptr_r2
 
   !> Return the device pointer for an associated Fortran rank 3 array
+  !! @param x Host array, which must be associated with a device pointer
+  !! unless it has zero size
+  !! @return The device pointer of @a x, or C_NULL_PTR if @a x has zero
+  !! size, as such an array has no device memory
   function device_get_ptr_r3(x)
     class(*), intent(in), target :: x(:,:,:)
     type(h_cptr_t) :: htbl_ptr_h, htbl_ptr_d
@@ -1447,6 +1461,10 @@ contains
   end function device_get_ptr_r3
 
   !> Return the device pointer for an associated Fortran rank 4 array
+  !! @param x Host array, which must be associated with a device pointer
+  !! unless it has zero size
+  !! @return The device pointer of @a x, or C_NULL_PTR if @a x has zero
+  !! size, as such an array has no device memory
   function device_get_ptr_r4(x)
     class(*), intent(in), target :: x(:,:,:,:)
     type(h_cptr_t) :: htbl_ptr_h, htbl_ptr_d
