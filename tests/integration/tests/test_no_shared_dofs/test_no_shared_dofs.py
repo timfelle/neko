@@ -8,6 +8,13 @@ while it was set up.
 
 The element is not periodic: a periodic element gives the rank holding it
 shared dofs.
+
+On CUDA and HIP the case also runs with the device MPI comm. backend, which
+packs and unpacks the shared dofs in device memory even when there are none.
+It launched kernels without any blocks for that, and the run stopped at the
+first gather-scatter operation. With no shared dofs the exchange hands no
+device buffer to MPI, so unless Neko was configured with --enable-device-mpi
+this needs no device-aware MPI.
 """
 
 import json
@@ -64,8 +71,8 @@ def write_case(tmp_path, mesh):
     return case_file
 
 
-def test_no_shared_dofs(launcher_script, log_file, tmp_path):
-    """Run one element on two ranks through the setup and the time steps."""
+def run_case(launcher_script, log_file, tmp_path):
+    """Run one element on two ranks, returning the log and the exit code."""
     nprocs = configure_nprocs(NPROCS)
     if nprocs < NPROCS:
         pytest.skip("Leaving a rank without shared dofs needs two ranks")
@@ -87,7 +94,34 @@ def test_no_shared_dofs(launcher_script, log_file, tmp_path):
     # The element is on one rank only, so the other one holds none
     assert "has zero elements" in log, \
         "Every rank holds elements, so the test checks nothing"
+    return log, result.returncode
+
+
+def test_no_shared_dofs(launcher_script, log_file, tmp_path):
+    """Run one element on two ranks through the setup and the time steps."""
+    log, returncode = run_case(launcher_script, log_file, tmp_path)
+
     # Not the exit status: that also covers the finalisation of the rank
     # without elements, which this test is not about
     assert "Normal end" in log, \
-        f"neko failed with exit code {result.returncode}:\n{log[-3000:]}"
+        f"neko failed with exit code {returncode}:\n{log[-3000:]}"
+
+
+def test_no_shared_dofs_device_mpi(launcher_script, log_file, tmp_path,
+                                   backend, monkeypatch):
+    """Run the same with the device MPI comm. backend."""
+    if backend not in ("cuda", "hip"):
+        pytest.skip("The device MPI comm. backend needs CUDA or HIP")
+    monkeypatch.setenv("NEKO_GS_COMM", "MPIGPU")
+    # Left unset, the setup benchmarks every synchronisation strategy,
+    # among them those that pack and unpack all peers in one go
+    monkeypatch.delenv("NEKO_GS_STRTGY", raising=False)
+
+    log, returncode = run_case(launcher_script, log_file, tmp_path)
+
+    assert "Normal end" in log, \
+        f"neko failed with exit code {returncode}:\n{log[-3000:]}"
+    assert "Device MPI" in log, \
+        "Device MPI was not selected, so the test checks nothing"
+    assert "Avg. strtgy" in log, \
+        "The synchronisation strategies were not benchmarked"
