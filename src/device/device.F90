@@ -662,8 +662,12 @@ contains
        end if
     end if
 #elif HAVE_METAL
-    ! Copies are synchronous on unified memory, the @a sync_device
-    ! and @a stream arguments have no effect
+    ! The copy is a host-side access to a shared buffer, so it is not
+    ! ordered after kernels still pending on @a stream. A synchronous
+    ! copy therefore waits for them first
+    if (sync_device) then
+       call device_sync_stream(stream)
+    end if
     if (dir .eq. HOST_TO_DEVICE) then
        if (metalMemcpyHtoD(x_d, ptr_h, s) .ne. metalSuccess) then
           call neko_error('Device memcpy (host-to-device) failed')
