@@ -377,6 +377,11 @@ is shown below.
              y = s%dof%y(i,1,1,1)
              s%x(i,1,1,1) = sin(x)
           end do
+
+          if (NEKO_BCKND_DEVICE .eq. 1) then
+             call device_memcpy(s%x, s%x_d, s%size(), HOST_TO_DEVICE, &
+                  sync=.true.)
+          end if
        end if
     end if
   end subroutine initial_conditions
@@ -391,9 +396,12 @@ The incompressible fluid solver always generates solution fields, `u`, `v` and
 scalar cases, this defaults to `s`. For multiple scalar cases, the field name is
 set to the scalar name specified in the JSON configuration (e.g., "s1", "s2", etc.).
 
-@note Notice that the code for the scalar runs on the CPU. There is no need to
-add the transfer to GPU memory in this user routine, it will be done under the
-hood afterwards.
+@note Neko does not copy the initial conditions between the host and the device
+after calling this routine. The fluid fields may be set with `field_math`
+routines, which operate on the device arrays when running on GPUs, so no
+transfer is needed. The scalar is set in a loop over the host array `s%%x`, so
+it has to be copied to the device with `device_memcpy`. See
+[Running on GPUs](@ref user-file_tips_running-on-gpus) for more information.
 
 We should also add of the following lines in `user_setup`, as usual.
 
@@ -1132,6 +1140,23 @@ makeneko user.f90 mykernel.cu
 ```
 
 @note `makeneko` does currently only support custom kernels written in CUDA or HIP.
+
+`makeneko` defines the same feature macros that Neko was built with, such as
+`HAVE_CUDA`, `HAVE_HIP` and `HAVE_OPENCL`. If the user file has the `.F90`
+extension, it is preprocessed, and the backend can be selected with the same
+`#ifdef` blocks used in the Neko sources. Additional libraries, object files and
+compiler flags can be passed on the command line, for example to call cuBLAS
+from the user file:
+
+```bash
+makeneko user.F90 mykernel.cu -Wl,-lcublas
+```
+
+Linker options are given with the compiler driver syntax `-Wl,<options>`, e.g.
+`-Wl,-L/path/to/lib,-lmylib`. They are added to the link line after the user
+sources, in the order given, together with any object files and libraries.
+Arguments starting with `-I`, `-D` or `-U` are passed to all compilers, and all
+other arguments starting with `-` are passed to the Fortran compiler.
 
 ### Registries {#user-file_tips_registries}
 

@@ -930,7 +930,7 @@ contains
     integer :: edge_len, edge_idx, node_idx
     real(kind=rp) :: normal(3), t1_vec(3), t2_vec(3), len, bc_type
     real(kind=rp), parameter :: normal_tol = 100.0_rp * epsilon(1.0_rp)
-    character(len=LOG_SIZE) :: error_msg
+    character(len=1024) :: error_msg
 
     call this%clear_basis()
 
@@ -1383,6 +1383,9 @@ contains
        else
           mixed_msk => this%mixed_dof_mask%get()
 
+          ! Each dof appears once in the mixed mask, so the nodes are
+          ! independent
+          !$omp parallel do private(j, u, uloc)
           do i = 1, m
              j = mixed_msk(i)
 
@@ -1408,6 +1411,7 @@ contains
              y(j) = u(2)
              z(j) = u(3)
           end do
+          !$omp end parallel do
        end if
     end if
   end subroutine coupled_vector_bc_projector_apply

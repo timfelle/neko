@@ -1,5 +1,5 @@
 AC_PREREQ([2.69])
-AC_INIT([neko],[1.99.9])
+AC_INIT([neko],[1.99.12])
 AM_INIT_AUTOMAKE([foreign subdir-objects])
 AM_MAINTAINER_MODE
 AC_CONFIG_MACRO_DIR([m4])
@@ -28,8 +28,9 @@ AC_ARG_ENABLE(real,
             [enable_real=${enableval}], [enable_real=dp])
 
 AC_ARG_ENABLE(blk_size,
-              AS_HELP_STRING([--enable-blk_size=number of values Specify size of fast memory]),
-              [blk_size=${enableval}], [blk_size="1024"])
+              AS_HELP_STRING([--enable-blk_size=number of values Specify size of fast memory
+                    (default: 2048 for dp, 4096 for sp/ssp, 1024 for qp)]),
+              [blk_size=${enableval}], [blk_size=""])
 
 AC_ARG_ENABLE(device-mpi,
           AS_HELP_STRING([--enable-device-mpi],[Enable device aware MPI]),
@@ -247,6 +248,16 @@ else
    fi
 fi
 
+# Default block size (in elements) unless given: keep the per-block
+# working set of the blocked Krylov kernels (two resident vectors plus
+# one streamed) at roughly 48 KiB regardless of the working precision.
+if test "x$blk_size" = x; then
+   case "$enable_real" in
+      ssp|sp) blk_size=4096 ;;
+      qp) blk_size=1024 ;;
+      *) blk_size=2048 ;;
+   esac
+fi
 AC_SUBST(blk_size, ${blk_size})
 
 # Checks for libxsmm backend
@@ -306,6 +317,15 @@ else
    AC_SUBST(NEKO_BCKND, "CPU")
 fi
 
+# CUDA_ARCH is passed verbatim to nvcc, so it must carry its own flag:
+# a bare sm_80 is read by nvcc as an input file and the build fails.
+# Check the first word, as leading blanks are harmless.
+if test "x${have_cuda}" = xyes; then
+   set dummy $CUDA_ARCH
+   AS_CASE([$2], [''|-*], [],
+           [AC_MSG_ERROR([CUDA_ARCH='$CUDA_ARCH' is not an nvcc flag, use e.g. CUDA_ARCH=-arch=sm_80])])
+fi
+
 # Check if device aware MPI is requested
 if (test "x${have_cuda}" = xyes ||
     test "x${have_hip}" = xyes  ||
@@ -327,7 +347,7 @@ if (test "x${have_cuda}" = xyes ||
          # wrong architecture for the target GPU silently hurts performance
          # rather than failing to build -- worse than a clear error.
          AS_IF([test -z "$CUDA_ARCH"],
-               [AC_MSG_ERROR([CUDA_ARCH must be set explicitly to a value >= sm_60 for device-aware MPI])])
+               [AC_MSG_ERROR([CUDA_ARCH must be set explicitly for device-aware MPI, as an nvcc flag for sm_60 or newer, e.g. CUDA_ARCH=-arch=sm_80])])
       fi
 
       if  test "x${have_hip}" = xyes; then
@@ -361,14 +381,18 @@ AX_ROCTX
 # Checks for HDF5
 if (test "x${is_cray}" = xyes || test "x${is_hpe_cray}" = xyes); then
    AX_CRAY_HDF5_PARALLEL
-else
-   AX_HDF5
+fi
+
+if (test "x${have_cray_hdf5}" != xyes); then
+    AX_HDF5
 fi
 
 # Checks for OpenSHMEM
 if (test "x${is_cray}" = xyes || test "x${is_hpe_cray}" = xyes); then
    AX_CRAY_SHMEM
-else
+fi
+
+if (test "x${have_cray_shmem}" != xyes); then
    AX_SHMEM
 fi
 
@@ -444,6 +468,8 @@ AC_CONFIG_FILES([Makefile\
 
 # Config tests/unit
 AC_CONFIG_FILES([tests/unit/stack/Makefile\
+        tests/unit/restart_consistency/Makefile\
+        tests/unit/restart_consistency_hdf5/Makefile\
         tests/unit/tuple/Makefile\
         tests/unit/point/Makefile\
         tests/unit/htable/Makefile\
@@ -463,8 +489,10 @@ AC_CONFIG_FILES([tests/unit/stack/Makefile\
         tests/unit/ax/Makefile\
         tests/unit/krylov/Makefile\
         tests/unit/bc/Makefile\
+        tests/unit/fluid_pnpn_bc/Makefile\
         tests/unit/signal/Makefile\
         tests/unit/jobctrl/Makefile\
+        tests/unit/log/Makefile\
         tests/unit/vtkhdf/Makefile\
         tests/unit/device/Makefile\
         tests/unit/data_types/Makefile\
@@ -474,6 +502,7 @@ AC_CONFIG_FILES([tests/unit/stack/Makefile\
         tests/unit/octree/Makefile\
         tests/unit/vector/Makefile\
         tests/unit/matrix/Makefile\
+        tests/unit/errors/Makefile\
         tests/unit/tensor3/Makefile\
         tests/unit/tensor4/Makefile\
         tests/unit/case_file_utils/Makefile\
@@ -484,6 +513,7 @@ AC_CONFIG_FILES([tests/unit/stack/Makefile\
         tests/unit/time_scheme_controller/Makefile\
         tests/unit/runge_kutta_scheme/Makefile\
         tests/unit/time_based_controller/Makefile\
+        tests/unit/time_step_controller/Makefile\
         tests/unit/json_utils/Makefile\
         tests/unit/utils/Makefile\
         tests/unit/expression/Makefile\
@@ -491,7 +521,14 @@ AC_CONFIG_FILES([tests/unit/stack/Makefile\
         tests/unit/templates/parallel/Makefile\
         tests/unit/bc_projector/Makefile\
         tests/unit/boundary_operation/Makefile\
+        tests/unit/checkpoint_payload/Makefile\
         tests/unit/wall_sampling/Makefile\
+        tests/unit/map_1d/Makefile\
+        tests/unit/runtime_stats/Makefile\
+        tests/unit/crystal_router/Makefile\
+        tests/unit/geo_compression/Makefile\
+        tests/unit/reichardt/Makefile\
+        tests/unit/source_term_handler/Makefile\
         tests/unit/templates/serial/Makefile])
 
 if test "x${enable_contrib}" = xyes; then
@@ -510,6 +547,7 @@ if test "x${enable_contrib}" = xyes; then
 		    contrib/psnr/Makefile\
 		    contrib/rea2nbin/rea2nbin.1\
 		    contrib/prepart/prepart.1])
+   AC_CONFIG_SUBDIRS([contrib/gmsh2nmsh contrib/checkneko])
 fi
 # Doxygen
 AC_CONFIG_FILES([doc/Doxyfile doc/Makefile])

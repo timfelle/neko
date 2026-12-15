@@ -74,6 +74,7 @@ module gs_mpi
      procedure, pass(this) :: nbsend => gs_nbsend_mpi
      procedure, pass(this) :: nbrecv => gs_nbrecv_mpi
      procedure, pass(this) :: nbwait => gs_nbwait_mpi
+     procedure, pass(this) :: init_vec => gs_mpi_init_vec
      procedure, pass(this) :: nbsend_vec => gs_nbsend_vec_mpi
      procedure, pass(this) :: nbrecv_vec => gs_nbrecv_vec_mpi
      procedure, pass(this) :: nbwait_vec => gs_nbwait_vec_mpi
@@ -103,7 +104,7 @@ contains
 
     send_total = 0
     do i = 1, nsend
-       this%send_len(i) = this%send_dof(this%send_pe(i))%size()
+       this%send_len(i) = this%send_dof(i)%size()
        this%send_offset(i) = send_total
        send_total = send_total + this%send_len(i)
     end do
@@ -111,18 +112,30 @@ contains
 
     recv_total = 0
     do i = 1, nrecv
-       this%recv_len(i) = this%recv_dof(this%recv_pe(i))%size()
+       this%recv_len(i) = this%recv_dof(i)%size()
        this%recv_offset(i) = recv_total
        recv_total = recv_total + this%recv_len(i)
     end do
     allocate(this%recv_buf(max(1, recv_total)))
 
-    ! Fused vector exchange buffers, sized for GS_VEC_NC components.
-    allocate(this%send_buf_v(max(1, GS_VEC_NC*send_total)))
-    allocate(this%recv_buf_v(max(1, GS_VEC_NC*recv_total)))
     this%vec_supported = .true.
+    this%vec_ready = .false.
 
   end subroutine gs_mpi_init
+
+  !> Allocate the fused vector exchange buffers, sized for GS_VEC_NC
+  !! components. Deferred to the first fused exchange, see gs_comm_t.
+  subroutine gs_mpi_init_vec(this)
+    class(gs_mpi_t), intent(inout) :: this
+    integer :: send_total, recv_total
+
+    send_total = sum(this%send_len)
+    recv_total = sum(this%recv_len)
+
+    allocate(this%send_buf_v(max(1, GS_VEC_NC*send_total)))
+    allocate(this%recv_buf_v(max(1, GS_VEC_NC*recv_total)))
+
+  end subroutine gs_mpi_init_vec
 
   !> Deallocate MPI based communication method
   subroutine gs_mpi_free(this)
@@ -175,6 +188,7 @@ contains
     if (allocated(this%recv_buf_v)) then
        deallocate(this%recv_buf_v)
     end if
+    this%vec_ready = .false.
 
     call this%free_order()
     call this%free_dofs()
@@ -203,7 +217,7 @@ contains
           dst = this%send_pe(i)
           off = this%send_offset(i)
           ndst = this%send_len(i)
-          select type (sp => this%send_dof(dst)%data)
+          select type (sp => this%send_dof(i)%data)
           type is (integer)
              !$omp do
              do j = 1, ndst
@@ -224,7 +238,7 @@ contains
           dst = this%send_pe(i)
           off = this%send_offset(i)
           ndst = this%send_len(i)
-          select type (sp => this%send_dof(dst)%data)
+          select type (sp => this%send_dof(i)%data)
           type is (integer)
              !$omp simd
              do j = 1, ndst
@@ -303,7 +317,7 @@ contains
           src = this%recv_pe(i)
           off = this%recv_offset(i)
           nsrc = this%recv_len(i)
-          select type (sp => this%recv_dof(src)%data)
+          select type (sp => this%recv_dof(i)%data)
           type is (integer)
              ! Do operation with data in buffer on dof specified by recv_dof
              select case (op)
@@ -394,7 +408,7 @@ contains
           dst = this%send_pe(i)
           off = this%send_offset(i)
           ndst = this%send_len(i)
-          select type (sp => this%send_dof(dst)%data)
+          select type (sp => this%send_dof(i)%data)
           type is (integer)
              !$omp do
              do j = 1, ndst
@@ -418,7 +432,7 @@ contains
           dst = this%send_pe(i)
           off = this%send_offset(i)
           ndst = this%send_len(i)
-          select type (sp => this%send_dof(dst)%data)
+          select type (sp => this%send_dof(i)%data)
           type is (integer)
              do c = 1, nc
                 !$omp simd
@@ -490,7 +504,7 @@ contains
           src = this%recv_pe(i)
           off = this%recv_offset(i)
           nsrc = this%recv_len(i)
-          select type (sp => this%recv_dof(src)%data)
+          select type (sp => this%recv_dof(i)%data)
           type is (integer)
              select case (op)
              case (GS_OP_ADD)

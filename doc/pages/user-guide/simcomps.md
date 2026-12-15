@@ -49,7 +49,8 @@ in Neko. The list will be updated as new simcomps are added.
 - Lagrangian particle tracking \ref simcomp_lagrangian_particles
 - Computation of subgrid-scale (SGS) eddy viscosity via a SGS model \ref
   simcomp_les_model
-- User defined components \ref user-file_simcomps
+- Custom components of your own, implemented as a new type and registered
+  with `register_simulation_component`, see \ref extending
 - Fluid statistics simcomp, "fluid_stats", for more details see the
   [statistics guide](@ref statistics-guide)
 - Fluid SGS statistics simcomp, "fluid_sgs_stats", for more details see the
@@ -65,6 +66,8 @@ in Neko. The list will be updated as new simcomps are added.
 - Streaming of data for in-situ field manipulation \ref simcomp_data_streamer
 - Sub-sampling of fields by changing polynomial order and masking by point
   zones \ref simcomp_field_subsampler
+- Computation of the viscous coefficient in artificial viscosity method (AVM)
+  via a particular model \ref simcomp_avm
 
 ## Controlling execution and file output
 Each simulation component is, by default, executed once per time step to perform
@@ -73,12 +76,17 @@ associated computations and output. However, this can be modified by using the
 `output_control` and `output_value` for the output to disk. The parameters
 for the `_control` values are the same as for the fluid and checkpointing.
 Additionally, one can set `output_control` to `global` and `never`. The former
-will sync the `output_` parameter to that of the fluid. Choosing `never` will
-suppress output all together. If no parameters for the `output_` parameters are
+will sync the `output_` parameter to that of the fluid. For most components,
+choosing `never` suppresses output altogether. If no `output_` parameters are
 provided, they are set to be the same as for `compute_`. In order to simplify
 the configuration, the `compute_control` can be set to `fluid_output` to sync
 the computation to the fluid output. All `_value` keywords can also be strings
 pointing to an entry under `constants.scalars`.
+
+The [probes component](@ref simcomp_probes_sampling_output) writes every
+computed sample immediately. Its `output_` parameters control HDF5 file
+rotation and do not suppress samples or control CSV output. Use
+`compute_control: "never"` to disable probe sampling.
 
 For simcomps that compute 3D fields, the output can be either added to the main
 `.fld` file, containing velocity and pressure, or saved to a separate file. For
@@ -333,6 +341,56 @@ Optional arguments:
 It is also possible to set a `start_time` before which the probes will not be
 executed (same behavior as the statistics).
 
+#### Sampling and output {#simcomp_probes_sampling_output}
+
+Use `compute_control` and `compute_value` to set the probe sampling schedule.
+Every computed sample is written to disk immediately, after `start_time` has
+been reached. Probes do not buffer samples for a later output event. If
+`compute_control` is omitted, probes compute and write following `compute_control`,
+even if `output_control` is specified.
+
+The output format determines the meaning of `output_control` and
+`output_value`:
+
+- **CSV:** Every computed sample is appended to the same file. The
+  `output_` parameters do not filter samples or rotate files. In particular,
+  `output_control: "never"` still writes every computed sample.
+- **HDF5:** Every computed sample is written to the current file. The
+  `output_` parameters set the schedule for closing that file and opening
+  the next numbered file. At a sampling step when an output event is due,
+  the current sample is written before the file is rotated.
+  `output_control: "never"` is the default behaviour and disables rotation, keeping all samples in one
+  file for the run. Omitting the output schedule, or setting it to the same
+  control mode and value as the compute schedule, also keeps one file for
+  the run.
+
+To disable probe sampling and sample output in either format, set
+`compute_control: "never"`. The output file and probe coordinates are still
+initialised.
+
+For example, the following configuration requests a compute interval of 10
+time steps and an HDF5 file rotation interval of 100 time steps:
+
+~~~~~~~~~~~~~~~{.json}
+{
+  "type": "probes",
+  "fields": ["u", "v", "w", "p"],
+  "output_file": "probes.hdf5",
+  "compute_control": "tsteps",
+  "compute_value": 10,
+  "output_control": "tsteps",
+  "output_value": 100,
+  "points": [
+    {"type": "points", "coordinates": [0.25, 0.25, 0.25]}
+  ]
+}
+~~~~~~~~~~~~~~~
+
+Changing `output_file` to `probes.csv` writes the same samples every 10 time
+steps to one CSV file; the output schedule has no effect on those samples.
+
+The `output_control` is meant to be used for fault-tolerance, to avoid losing all probes on node failure, since HDF5 files might be unrecoverable if not closed properly. THe default is, however, to simply use one file per run.
+
 #### Supported types
 
 - `file`: Reads a list of points from a CSV file. The name of the file is
@@ -476,6 +534,9 @@ output, where each new sample is appended directly under the `probes` group:
 ~~~~~~~~~~~~~~~
 
 Note that here the sample time is stored as a dedicated variable.
+With `append_output=true`, the HDF5 file stays open until the simulation ends.
+Each sample is written when it is produced.
+
 ### field_writer {#simcomp_field_writer}
 Outputs registered 3D fields to a file. Requires a list of field names
 in the `fields` keyword. Primarily to be used for outputting new fields defined
@@ -562,8 +623,6 @@ Optional fields for this simcomp are:
   Defaults to `0.15`.
 - `nonlinear_exponent`: nonlinear drag exponent for inertial particles.
   Defaults to `0.687`.
-- `wall_zone_indices`: boundary zone indices that should act as elastic rebound
-  walls. This requires `inertia` to be `true`.
 - `interpolation`: sub-dictionary passed to the global interpolation setup.
 - `output_filename`: base name for the trajectory output. Defaults to the
   simcomp name.
@@ -577,6 +636,32 @@ Optional fields for this simcomp are:
 The `output_control` and `output_value` keywords control when trajectory
 snapshots are written. The initial particle state is always written during
 initialisation.
+
+Inertial particles (`inertia` set to `true`) can rebound elastically from
+walls. The wall zones are listed in the `fluid` section of the case file, in
+one of two keywords that select the collision method:
+- `flat_wall_indices`: zone indices of walls treated as flat. Each wall facet of
+  the element that holds the particle is taken as the plane through the facet
+  centre with the normal there, and a particle that ends a time step
+  overlapping that plane while moving towards it is mirrored back. This is
+  cheap and exact for planar walls. Supported on the CPU, CUDA and HIP
+  backends.
+- `curved_wall_indices`: zone indices of curved walls. The swept particle is
+  intersected with the high-order wall surface along its trajectory, so
+  contacts on curved walls, edges and corners are found where they happen.
+  This is more expensive and is meant for walls that the flat treatment
+  represents poorly.
+
+Both keywords can be used in the same case, for different zones; a zone may
+not appear in both. The former keyword `wall_zone_indices` is no longer
+accepted.
+
+```json
+"fluid": {
+  "flat_wall_indices": [1, 2],
+  "curved_wall_indices": [3]
+}
+```
 
 The `compute_control` and `compute_value` keywords determine when the LPT
 component advances the particles. The time interval between two LPT compute
@@ -720,19 +805,29 @@ keywords:
   - `dynamic_smagorinsky`: The dynamic Smagorinsky model.
     - `test_filter`: The test filter for the dynamic Smagorinsky model
   - `vreman`: The Vreman model. Configured by the following additional keywords:
-    - `c`: The model constant, defaults to 0.07.
-    - `buoyancy_correction`: Whether or not to apply a correction to the eddy
-      viscosity field based on the local Richardson number as described by Moeng
-      and Sullivan 2015 (http://dx.doi.org/10.1016/B978-0-12-382225-3.00201-2).
-      Defaults to `false`.
+    - `c`: The model constant, defaults to 0.07, which corresponds to the
+      Smagorinsky constant 0.17 through `c = 2.5 c_s^2` (Vreman 2004).
+    - `buoyancy_correction`: Whether or not to apply the buoyancy correction
+      of Lilly (1962) to the eddy viscosity, `nut * sqrt(1 - Ri / Ri_c)` for
+      `Ri <= Ri_c` and zero above, with the local Richardson number
+      `Ri = N^2 / |S|^2`. Here `N^2` is the squared Brunt-Vaisala frequency and
+      `|S|^2 = 2 S_ij S_ij` the squared magnitude of the resolved strain rate,
+      both averaged over the elements sharing a node. Defaults to `false`.
       - `true`: Add a buoyancy correction according to the following parameters:
         - `scalar_field`: Name of the scalar field based on which the buoyancy
           effect is computed.
         - `Ri_c`: The critical Richardson number.
         - `reference_temperature`: The reference temperature for computation of
           the Richardson number.
-        - `g`: The gravity vector.
+        - `g`: The gravity vector, pointing in the direction of gravity, e.g.
+          `[0, 0, -9.81]`.
       - `false`: Compute the standard Vreman eddy viscosity.
+    - With `buoyancy_correction`, the scalar eddy diffusivity then follows from the (corrected) eddy viscosity
+      through a constant turbulent Prandtl number, i.e. `"alphat":
+      {"nut_dependency": true, "nut_field": <nut_field>, "Pr_t": Pr_t}` in the
+      scalar. In Lilly's derivation the critical Richardson number equals the
+      turbulent Prandtl number, so a consistent choice is `Ri_c = Pr_t`
+      (e.g. 1/3).
   - `sigma`: The Sigma model. Configured by the following additional keyword:
     - `c`: The model constant, defaults to 1.35.
   - `wale`: The WALE model. Configured by the following additional keyword:
@@ -742,7 +837,8 @@ keywords:
     Configured by the following additional keyword:
     - `c_k`: The model constant, defaults to 0.1.
     - `T0`: The reference temperature.
-    - `g`: The gravity vector.
+    - `g`: The gravity vector, pointing in the direction of gravity, e.g.
+      `[0, 0, -9.81]`.
     - `temperature_field`: The field name of the temperature field,
       defaults to `temperature`.
     - `TKE_field`: The field name of the turbulent kinetic energy (TKE) field,
@@ -764,15 +860,15 @@ keywords:
     the maximum spacing of the GLL nodes within the element. The `les_delta`
   field is added to the registry and written to the .fld files.
 - `nut_field`: The name of the SGS eddy viscosity field added to the registry.
-  Defaults to `nut`. This allows to have two different SGS models active, saved
-  to different fields. For example, one for the scalar and one to the fluid.
-- `extrapolation`: Whether or not extrapolate the velocity to
+  Defaults to `nut`. This allows two different SGS models to be active and saved
+  to different fields, for example one for the scalar and one for the fluid.
+- `extrapolation`: Whether or not to extrapolate the velocity to
   compute the eddy viscosity.
-  - `true`: extrapolate the velocity as the same order as
+  - `true`: extrapolate the velocity to the same order as
   the time scheme.
-  - `false`: the default option, disable the extrapolation.
+  - `false`: the default option, disables extrapolation.
   In this case, the estimation of the eddy viscosity is of first order, while
-  circumvent the risk of unstable extrapolation.
+  circumventing the risk of unstable extrapolation.
 
  ~~~~~~~~~~~~~~~{.json}
  {
@@ -931,5 +1027,35 @@ keywords used by the latter can also be specified, with the exception of
    "polynomial_order": 3,
    "compute_control": "tsteps",
    "compute_value": 10
+ }
+ ~~~~~~~~~~~~~~~
+
+### artificial_viscosity_model {#simcomp_avm}
+Computes an artificial viscosity field using a particular model. **Note:** The simcomp
+*only* computes the artificial viscosity field. You have to select the 
+corresponding `reg_coeff_name` in the compressible fluid solver's
+`viscous_regularization` JSON object to actually enable artificial viscosity;
+see @ref case-file_viscous-regularization. The simcomp is controlled by the
+following keywords:
+
+- `model`: Selects the artificial viscosity model. Currently available models are:
+  - `entropy_viscosity`: An entropy-based viscosity aimed at shock capturing;
+    see Guermond et al. (https://doi.org/10.1016/j.jcp.2010.11.043).
+    - `c_avisc_low`: Coefficient for low-order artificial viscosity, defaults
+    to 0.5
+    - `c_avisc_entropy`: Coefficient for entropy-based artificial viscosity,
+    defaults to 1.0
+
+- `field_name`: The name of the artificial viscosity field added to the registry.
+  Defaults to the model name.
+  It must match the `reg_coeff_name` selected by the consuming regularization
+  object.
+
+ ~~~~~~~~~~~~~~~{.json}
+ {
+   "type": "artificial_viscosity_model",
+   "name": "artificial_viscosity_model",
+   "model": "entropy_viscosity",
+   "field_name": "entropy_viscosity"
  }
  ~~~~~~~~~~~~~~~

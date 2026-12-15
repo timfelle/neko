@@ -264,6 +264,7 @@ contains
 
     call C%time%reset()
     call simulation_init(C, dt_controller)
+    call neko_log%flush()
 
     call profiler_start
     tstep_loop_start_time = MPI_WTIME()
@@ -273,6 +274,7 @@ contains
     end do
     call profiler_stop
 
+    call neko_log%flush()
     call simulation_finalize(C)
 
   end subroutine neko_solve
@@ -291,8 +293,10 @@ contains
     end if
 
     call neko_simcomps%free()
+    call neko_point_zone_registry%free()
 
     call neko_registry%free()
+    call neko_const_registry%free()
     call neko_user_access%free()
     call neko_log%free()
 

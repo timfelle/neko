@@ -401,7 +401,7 @@ contains
     ! Local receive layout
     recv_total = 0
     do i = 1, nrecv
-       this%recv_len(i) = this%recv_dof(this%recv_pe(i))%size()
+       this%recv_len(i) = this%recv_dof(i)%size()
        this%recv_offset(i) = recv_total
        recv_total = recv_total + this%recv_len(i)
        this%recv_img(i) = this%recv_pe(i) + 1
@@ -410,7 +410,7 @@ contains
     ! Local send layout (concatenated per-peer slabs in one buffer)
     send_total = 0
     do i = 1, nsend
-       this%send_len(i) = this%send_dof(this%send_pe(i))%size()
+       this%send_len(i) = this%send_dof(i)%size()
        this%send_offset(i) = send_total
        send_total = send_total + this%send_len(i)
        this%send_img(i) = this%send_pe(i) + 1
@@ -437,6 +437,11 @@ contains
        gs_caf_buf_size = GS_VEC_NC * max_total
     end if
     this%vec_supported = .true.
+    ! The vector slabs are part of the symmetric/registered allocation
+    ! made above, which every rank has to take part in, so they cannot
+    ! be deferred to the first fused exchange: a rank with no shared
+    ! dofs never reaches it. See gs_comm_t%vec_ready.
+    this%vec_ready = .true.
 
     ! Tell each sender at what offset in our recv_buf to place their slab,
     ! and learn at what offset in each receiver's recv_buf our slab should go.
@@ -613,7 +618,7 @@ contains
           dimg = this%send_img(i)
           doff = this%dest_offset(i)
           half_off = gs_caf_peer_parity(dst) * gs_caf_buf_size
-          sp => this%send_dof(dst)%array()
+          sp => this%send_dof(i)%array()
           !OCL NORECURRENCE, NOVREC, NOALIAS
           !DIR$ CONCURRENT
           !DIR$ IVDEP
@@ -665,7 +670,7 @@ contains
           dimg = this%send_img(i)
           doff = this%dest_offset(i)
           half_off = gs_caf_peer_parity(dst) * gs_caf_buf_size
-          sp => this%send_dof(dst)%array()
+          sp => this%send_dof(i)%array()
           !OCL NORECURRENCE, NOVREC, NOALIAS
           !DIR$ CONCURRENT
           !DIR$ IVDEP
@@ -699,7 +704,7 @@ contains
           dst = this%send_pe(i)
           off = this%send_offset(i)
           ndst = this%send_len(i)
-          sp => this%send_dof(dst)%array()
+          sp => this%send_dof(i)%array()
           !OCL NORECURRENCE, NOVREC, NOALIAS
           !DIR$ CONCURRENT
           !DIR$ IVDEP
@@ -813,7 +818,7 @@ contains
        off = this%recv_offset(i)
        nsrc = this%recv_len(i)
        half_off = gs_caf_peer_parity(src) * gs_caf_buf_size
-       sp => this%recv_dof(src)%array()
+       sp => this%recv_dof(i)%array()
        select case (op)
        case (GS_OP_ADD)
           !OCL NORECURRENCE, NOVREC, NOALIAS
@@ -930,7 +935,7 @@ contains
           dimg = this%send_img(i)
           doff = this%dest_offset(i)
           half_off = gs_caf_peer_parity(dst) * gs_caf_buf_size
-          sp => this%send_dof(dst)%array()
+          sp => this%send_dof(i)%array()
           !$omp do
           do j = 1, ndst
              do c = 1, nc
@@ -970,7 +975,7 @@ contains
           dimg = this%send_img(i)
           doff = this%dest_offset(i)
           half_off = gs_caf_peer_parity(dst) * gs_caf_buf_size
-          sp => this%send_dof(dst)%array()
+          sp => this%send_dof(i)%array()
           !$omp do
           do j = 1, ndst
              do c = 1, nc
@@ -998,7 +1003,7 @@ contains
           dst = this%send_pe(i)
           off = this%send_offset(i)
           ndst = this%send_len(i)
-          sp => this%send_dof(dst)%array()
+          sp => this%send_dof(i)%array()
           !$omp do
           do j = 1, ndst
              do c = 1, nc
@@ -1093,7 +1098,7 @@ contains
        off = this%recv_offset(i)
        nsrc = this%recv_len(i)
        half_off = gs_caf_peer_parity(src) * gs_caf_buf_size
-       sp => this%recv_dof(src)%array()
+       sp => this%recv_dof(i)%array()
        select case (op)
        case (GS_OP_ADD)
           !$omp do
