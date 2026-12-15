@@ -33,20 +33,16 @@
 !> Defines a simulation case
 module case
   use num_types, only : rp, sp, dp
-  use fluid_pnpn, only : fluid_pnpn_t
-  use fluid_scheme_incompressible, only : fluid_scheme_incompressible_t
-  use fluid_scheme_base, only: fluid_scheme_base_t, fluid_scheme_base_factory
+  use fluid_scheme_base, only: fluid_scheme_base_t, fluid_scheme_factory
   use fluid_output, only : fluid_output_t
   use chkp_output, only : chkp_output_t
   use mesh_field, only : mesh_fld_t
   use parmetis, only : parmetis_partmeshkway
   use redist, only : redist_mesh
   use output_controller, only : output_controller_t
-  use flow_ic, only : set_flow_ic
   use file, only : file_t
   use utils, only : neko_error, mkdir, filename_split, NEKO_FNAME_LEN
   use mesh, only : mesh_t
-  use math, only : NEKO_EPS_DP
   use checkpoint, only: chkp_t
   use time_scheme_controller, only : time_scheme_controller_t
   use logger, only : neko_log, NEKO_LOG_QUIET
@@ -148,6 +144,7 @@ contains
     type(file_t) :: msh_file, bdry_file, part_file
     type(mesh_fld_t) :: msh_part, parts
     logical :: found, logical_val, load_balance
+    logical :: write_at_start, output_boundary
     integer :: integer_val, var_type
     real(kind=rp) :: real_val
     real(kind=dp) :: double_val
@@ -157,7 +154,7 @@ contains
     character(len=NEKO_FNAME_LEN) :: lb_file, lb_name, lb_path, lb_ext
     integer :: output_dir_len
     integer :: precision, layout
-    type(json_file) :: scalar_params, numerics_params
+    type(json_file) :: fluid_params, scalar_params, numerics_params
     type(json_file) :: json_subdict
     integer :: n_scalars, i
     logical :: tmp_feature
@@ -292,16 +289,17 @@ contains
     !
     ! Setup fluid scheme
     !
-    call json_get(this%params, 'case.fluid.scheme', string_val)
-    call fluid_scheme_base_factory(this%fluid, trim(string_val))
-
     call json_get_or_lookup(this%params, 'case.numerics.polynomial_order', lx)
     lx = lx + 1 ! add 1 to get number of gll points
+    call json_get(this%params, 'case.fluid', fluid_params)
+    call json_get(this%params, 'case.numerics', numerics_params)
+    call json_get_or_default(this%params, 'case.output_boundary', &
+         output_boundary, .false.)
     ! Set time lags in chkp
     call this%chkp%init()
-    this%chkp%tlag => this%time%tlag
-    this%chkp%dtlag => this%time%dtlag
-    call this%fluid%init(this%msh, lx, this%params, this%user, this%chkp)
+    call this%chkp%add_time_state(this%time)
+    call fluid_scheme_factory(this%fluid, this%msh, lx, fluid_params, &
+         numerics_params, this%user, this%chkp, output_boundary)
 
 
     !
@@ -328,7 +326,6 @@ contains
 
     if (scalar) then
        allocate(this%scalars)
-       call json_get(this%params, 'case.numerics', numerics_params)
        if (this%params%valid_path('case.scalar')) then
           ! For backward compatibility
           call json_get(this%params, 'case.scalar', scalar_params)
@@ -349,48 +346,18 @@ contains
     !
     ! Setup initial conditions
     !
-    call json_get(this%params, 'case.fluid.initial_condition.type', &
-         string_val)
-    call json_get(this%params, 'case.fluid.initial_condition', &
-         json_subdict)
-
-    call neko_log%section("Fluid initial condition ")
-
-    if (this%params%valid_path('case.restart_file')) then
-       call neko_log%message("Restart file specified, " // &
-            "initial conditions ignored")
-    else if (trim(string_val) .ne. 'user') then
-       call set_flow_ic(this%fluid%u, this%fluid%v, this%fluid%w, &
-            this%fluid%p, this%fluid%c_Xh, this%fluid%gs_Xh, string_val, &
-            json_subdict)
-    else
-       call json_get(this%params, 'case.fluid.scheme', string_val)
-       if (trim(string_val) .eq. 'compressible') then
-          call set_flow_ic(this%fluid%rho, &
-               this%fluid%u, this%fluid%v, this%fluid%w, this%fluid%p, &
-               this%fluid%c_Xh, this%fluid%gs_Xh, &
-               this%user%initial_conditions, this%fluid%name)
-       else
-          call set_flow_ic(this%fluid%u, this%fluid%v, this%fluid%w, &
-               this%fluid%p, this%fluid%c_Xh, this%fluid%gs_Xh, &
-               this%user%initial_conditions, this%fluid%name)
-       end if
-    end if
-
-    call neko_log%end_section()
+    call this%fluid%set_initial_condition(fluid_params, this%user, &
+         this%params%valid_path('case.restart_file'))
 
     if (scalar) then
-       call this%scalars%set_initial_conditions(this%user, &
-            this%params%valid_path('case.restart_file'))
+       if (this%params%valid_path('case.scalar')) then
+          call this%scalars%set_initial_conditions(scalar_params, this%user, &
+               this%params%valid_path('case.restart_file'))
+       else
+          call this%scalars%set_initial_conditions(json_subdict, this%user, &
+               this%params%valid_path('case.restart_file'))
+       end if
     end if
-
-    ! Add initial conditions to BDF scheme (if present)
-    select type (f => this%fluid)
-    type is (fluid_pnpn_t)
-       call f%ulag%set(f%u)
-       call f%vlag%set(f%v)
-       call f%wlag%set(f%w)
-    end select
 
     !
     ! Validate that the case is properly setup for time-stepping
@@ -464,7 +431,12 @@ contains
          tmp_feature, .false.)
     if (tmp_feature) logical_val = .true.
 
-    call this%output_controller%init(this%time%end_time)
+    ! Whether the initial state of the simulation is written.
+    call json_get_or_default(this%params, 'case.output_at_start', &
+         write_at_start, .true.)
+
+    call this%output_controller%init(this%time%end_time, &
+         time_start = this%time%start_time, write_at_start = write_at_start)
     if (scalar) then
        call this%f_out%init(precision, this%fluid, this%scalars, name = name, &
             path = trim(this%output_directory), &
@@ -530,8 +502,10 @@ contains
           double_val = 0.0_rp
        end if
 
+       ! A checkpoint of the initial condition is of no use, so the first
+       ! point of the schedule is skipped.
        call this%output_controller%add(this%chkp_out, double_val, string_val, &
-            NEKO_EPS_DP)
+            write_at_start = .false.)
     end if
 
     !

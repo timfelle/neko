@@ -42,13 +42,14 @@ neko_fortran_SOURCES = \
 	sem/speclib.f90 \
 	qoi/drag_torque.f90\
 	sem/local_interpolation.f90 \
-	math/math.f90\
+	math/math.F90\
 	math/mathops.f90\
 	math/fast3d.f90\
 	sem/space.f90\
 	sem/map_1d.f90\
 	sem/map_2d.f90\
 	sem/dofmap.f90\
+	sem/metric_diagnostics.f90\
 	sem/coef.f90\
 	sem/cpr.f90\
 	common/time_interpolator.f90\
@@ -134,7 +135,7 @@ neko_fortran_SOURCES = \
 	math/bcknd/cpu/tensor_cpu.f90\
 	math/bcknd/sx/tensor_sx.f90\
 	math/bcknd/xsmm/tensor_xsmm.F90\
-	math/fdm.f90\
+	math/fdm.F90\
 	math/bcknd/cpu/fdm_cpu.f90\
 	math/bcknd/sx/fdm_sx.f90\
 	math/bcknd/xsmm/fdm_xsmm.f90\
@@ -159,6 +160,7 @@ neko_fortran_SOURCES = \
 	multigrid/tree_amg_smoother.f90\
 	multigrid/bcknd/device/device_tree_amg_smoother.F90\
 	multigrid/phmg.f90\
+	common/checkpoint_payload.f90\
 	common/checkpoint.f90\
 	io/generic_file.f90\
 	io/map_file.f90\
@@ -295,11 +297,6 @@ neko_fortran_SOURCES = \
 	fluid/fluid_scheme_base.f90\
 	fluid/fluid_scheme_incompressible.f90\
 	fluid/fluid_scheme_compressible.f90\
-	fluid/regularization.f90\
-	fluid/regularization_fctry.f90\
-	fluid/regularization/entropy_viscosity.f90\
-	fluid/regularization/bcknd/cpu/entropy_viscosity_cpu.f90\
-	fluid/regularization/bcknd/device/entropy_viscosity_device.F90\
 	fluid/fluid_scheme_compressible_ns.f90\
 	fluid/fluid_aux.f90\
 	fluid/fluid_pnpn.f90\
@@ -339,14 +336,22 @@ neko_fortran_SOURCES = \
 	math/bcknd/cpu/ax_helm_cpu.f90\
 	math/bcknd/cpu/ax_helm_svv_one_sided_cpu.f90\
 	math/bcknd/cpu/ax_helm_svv_one_sided_full_cpu.f90\
+	math/bcknd/cpu/ax_helm_svv_factorized_cpu.f90\
+	math/bcknd/cpu/ax_helm_svv_factorized_full_cpu.f90\
 	math/bcknd/cpu/ax_helm_vector_cpu.f90\
 	math/bcknd/cpu/ax_helm_full_cpu.f90\
+	math/bcknd/cpu/ax_helm_compr_cpu.f90\
+	math/bcknd/cpu/ax_helm_compr_vector_cpu.f90\
 	math/bcknd/sx/ax_helm_sx.f90\
+	math/bcknd/sx/ax_helm_compr_sx.f90\
 	math/bcknd/xsmm/ax_helm_xsmm.F90\
 	math/bcknd/device/ax_helm_device.F90\
 	math/bcknd/device/ax_helm_svv_one_sided_device.F90\
 	math/bcknd/device/ax_helm_svv_one_sided_full_device.F90\
+	math/bcknd/device/ax_helm_svv_factorized_device.F90\
+	math/bcknd/device/ax_helm_svv_factorized_full_device.F90\
 	math/bcknd/device/ax_helm_full_device.F90\
+	math/bcknd/device/ax_helm_compr_device.F90\
 	common/projection.f90\
 	common/projection_vel.f90\
 	common/bcknd/device/device_projection.F90\
@@ -364,6 +369,7 @@ neko_fortran_SOURCES = \
 	device/metal_intf.F90\
 	device/device.F90\
 	math/field_math.f90\
+	math/field_mathops.f90\
 	math/bcknd/device/device_math.F90\
 	math/bcknd/device/hip/hip_math.f90\
 	math/bcknd/device/cuda/cuda_math.f90\
@@ -403,14 +409,17 @@ neko_fortran_SOURCES = \
 	simulation_components/lambda2.f90\
 	lpt/bcknd/cpu/lpt_periodic_bc_cpu.f90\
 	lpt/bcknd/cpu/lpt_wall_collision_cpu.f90\
+	lpt/bcknd/cpu/lpt_flat_wall_collision_cpu.f90\
 	lpt/bcknd/device/lpt_periodic_bc_device.F90\
 	lpt/bcknd/device/lpt_wall_collision_device.F90\
+	lpt/bcknd/device/lpt_flat_wall_collision_device.F90\
 	lpt/lpt_periodic_bc.f90\
 	lpt/lpt_output.f90\
 	lpt/lpt.f90\
 	simulation_components/lpt_simcomp.f90\
 	lpt/lpt_migration.f90\
 	lpt/lpt_wall_collision.f90\
+	lpt/lpt_wall_geometry.f90\
 	simulation_components/curl_simcomp.f90\
 	simulation_components/divergence_simcomp.f90\
 	simulation_components/weak_gradient_simcomp.f90\
@@ -418,6 +427,7 @@ neko_fortran_SOURCES = \
 	simulation_components/derivative_simcomp.f90\
 	simulation_components/les_simcomp.f90\
 	simulation_components/simulation_component_fctry.f90\
+	simulation_components/avm_simcomp.f90\
 	source_terms/source_term.f90\
 	source_terms/user_source_term.f90\
 	source_terms/translation_source_term.f90\
@@ -438,6 +448,8 @@ neko_fortran_SOURCES = \
 	source_terms/hpfrt_source_term.f90\
 	source_terms/source_term_fctry.f90\
 	source_terms/sponge_source_term.f90\
+	source_terms/bcknd/cpu/sponge_source_term_cpu.f90\
+	source_terms/bcknd/device/sponge_source_term_device.f90\
 	source_terms/brinkman_source_term.f90\
 	filter/mappings.f90\
 	filter/filter.f90\
@@ -488,8 +500,11 @@ neko_fortran_SOURCES = \
 	wall_models/bcknd/device/wall_model_device.F90\
 	wall_models/spalding.f90\
 	wall_models/cai_sagaut_model_ii.f90\
+	wall_models/reichardt.f90\
 	wall_models/bcknd/cpu/spalding_cpu.f90\
 	wall_models/bcknd/cpu/cai_sagaut_model_ii_cpu.f90\
+	wall_models/bcknd/cpu/reichardt_cpu.f90\
+	wall_models/bcknd/device/reichardt_device.F90\
 	wall_models/bcknd/device/spalding_device.F90\
 	wall_models/bcknd/device/cai_sagaut_model_ii_device.F90\
 	wall_models/rough_log_law.f90\
@@ -502,6 +517,14 @@ neko_fortran_SOURCES = \
 	wall_models/bcknd/cpu/richardson_cpu.f90\
 	wall_models/bcknd/device/richardson_device.F90\
 	wall_models/wall_model_fctry.f90\
+	viscous_regularization/viscous_regularization.f90\
+	viscous_regularization/viscous_regularization_fctry.f90\
+	viscous_regularization/artificial_viscosity.f90\
+	viscous_regularization/avm/avm.f90\
+	viscous_regularization/avm/avm_fctry.f90\
+	viscous_regularization/avm/entropy_viscosity.f90\
+	viscous_regularization/avm/bcknd/cpu/entropy_viscosity_cpu.f90\
+	viscous_regularization/avm/bcknd/device/entropy_viscosity_device.F90\
 	neko.f90
 
 neko_c_SOURCES = \
@@ -534,6 +557,7 @@ libneko_la_SOURCES += \
 	device/hip/check.hip\
 	device/hip/buffer.hip\
 	device/hip/unified.hip\
+	device/hip/props.hip\
 	math/bcknd/device/hip/math.hip\
 	math/bcknd/device/hip/schwarz.hip\
 	math/bcknd/device/hip/tensor.hip\
@@ -549,8 +573,11 @@ libneko_la_SOURCES += \
 	math/bcknd/device/hip/opr_cfl.hip\
 	math/bcknd/device/hip/opr_rotate_cyc.hip\
 	math/bcknd/device/hip/ax_helm.hip\
+	math/bcknd/device/hip/ax_helm_compr.hip\
 	math/bcknd/device/hip/ax_helm_svv_one_sided.hip\
 	math/bcknd/device/hip/ax_helm_svv_one_sided_full.hip\
+	math/bcknd/device/hip/ax_helm_svv_factorized.hip\
+	math/bcknd/device/hip/ax_helm_svv_factorized_full.hip\
 	math/bcknd/device/hip/ax_helm_full.hip\
 	krylov/bcknd/device/hip/bicgstab_aux.hip\
 	krylov/bcknd/device/hip/pc_jacobi.hip\
@@ -576,7 +603,6 @@ libneko_la_SOURCES += \
 	fluid/bcknd/device/hip/compressible_ops_compute_max_wave_speed.hip\
 	fluid/bcknd/device/hip/compressible_ops_compute_entropy.hip\
 	fluid/bcknd/device/hip/compressible_ops_update.hip\
-	fluid/regularization/bcknd/device/hip/entropy_viscosity.hip\
 	fluid/stress_formulation/bcknd/device/hip/pnpn_stress_res.hip\
 	scalar/bcknd/device/hip/scalar_residual.hip\
 	sem/bcknd/device/hip/coef.hip\
@@ -584,6 +610,7 @@ libneko_la_SOURCES += \
 	filter/bcknd/device/hip/mappings.hip\
 	lpt/bcknd/device/hip/lpt_periodic_bc.hip\
 	lpt/bcknd/device/hip/lpt_wall_collision.hip\
+	lpt/bcknd/device/hip/lpt_flat_wall_collision.hip\
 	source_terms/bcknd/device/hip/gradient_jump_penalty.hip\
 	les/bcknd/device/hip/sigma_nut.hip\
 	les/bcknd/device/hip/vreman_nut.hip\
@@ -593,10 +620,12 @@ libneko_la_SOURCES += \
 	les/bcknd/device/hip/deardorff_nut.hip\
 	wall_models/bcknd/device/hip/wall_model.hip\
 	wall_models/bcknd/device/hip/spalding.hip\
+	wall_models/bcknd/device/hip/reichardt.hip\
 	wall_models/bcknd/device/hip/cai_sagaut_model_ii.hip\
 	wall_models/bcknd/device/hip/rough_log_law.hip\
 	wall_models/bcknd/device/hip/most.hip\
 	wall_models/bcknd/device/hip/richardson.hip\
+	viscous_regularization/avm/bcknd/device/hip/entropy_viscosity.hip\
 	multigrid/bcknd/device/hip/amg_cheby.hip\
 	krylov/bcknd/device/hip/cheby_aux.hip
 endif
@@ -605,6 +634,7 @@ if ENABLE_CUDA
 libneko_la_SOURCES += \
     ale/bcknd/device/cuda/ale_kinematics.cu\
 	device/cuda/check.cu\
+	device/cuda/props.cu\
 	device/cuda/buffer.cu\
 	device/cuda/nvtx_wrapper.cu\
 	math/bcknd/device/cuda/math.cu\
@@ -622,8 +652,11 @@ libneko_la_SOURCES += \
 	math/bcknd/device/cuda/opr_cfl.cu\
 	math/bcknd/device/cuda/opr_rotate_cyc.cu\
 	math/bcknd/device/cuda/ax_helm.cu\
+	math/bcknd/device/cuda/ax_helm_compr.cu\
 	math/bcknd/device/cuda/ax_helm_svv_one_sided.cu\
 	math/bcknd/device/cuda/ax_helm_svv_one_sided_full.cu\
+	math/bcknd/device/cuda/ax_helm_svv_factorized.cu\
+	math/bcknd/device/cuda/ax_helm_svv_factorized_full.cu\
 	math/bcknd/device/cuda/ax_helm_full.cu\
 	krylov/bcknd/device/cuda/bicgstab_aux.cu\
 	krylov/bcknd/device/cuda/pc_jacobi.cu\
@@ -649,7 +682,6 @@ libneko_la_SOURCES += \
 	fluid/bcknd/device/cuda/compressible_ops_compute_max_wave_speed.cu\
 	fluid/bcknd/device/cuda/compressible_ops_compute_entropy.cu\
 	fluid/bcknd/device/cuda/compressible_ops_update.cu\
-	fluid/regularization/bcknd/device/cuda/entropy_viscosity.cu\
 	fluid/stress_formulation/bcknd/device/cuda/pnpn_stress_res.cu\
 	scalar/bcknd/device/cuda/scalar_residual.cu\
 	sem/bcknd/device/cuda/coef.cu\
@@ -657,6 +689,7 @@ libneko_la_SOURCES += \
 	filter/bcknd/device/cuda/mappings.cu\
 	lpt/bcknd/device/cuda/lpt_periodic_bc.cu\
 	lpt/bcknd/device/cuda/lpt_wall_collision.cu\
+	lpt/bcknd/device/cuda/lpt_flat_wall_collision.cu\
 	source_terms/bcknd/device/cuda/gradient_jump_penalty.cu\
 	les/bcknd/device/cuda/sigma_nut.cu\
 	les/bcknd/device/cuda/vreman_nut.cu\
@@ -667,10 +700,12 @@ libneko_la_SOURCES += \
 	comm/bcknd/device/cuda/comm_nvshmem.cu\
 	wall_models/bcknd/device/cuda/wall_model.cu\
 	wall_models/bcknd/device/cuda/spalding.cu\
+	wall_models/bcknd/device/cuda/reichardt.cu\
 	wall_models/bcknd/device/cuda/cai_sagaut_model_ii.cu\
 	wall_models/bcknd/device/cuda/rough_log_law.cu\
 	wall_models/bcknd/device/cuda/most.cu\
 	wall_models/bcknd/device/cuda/richardson.cu\
+	viscous_regularization/avm/bcknd/device/cuda/entropy_viscosity.cu\
 	multigrid/bcknd/device/cuda/amg_cheby.cu\
 	krylov/bcknd/device/cuda/cheby_aux.cu
 
@@ -735,6 +770,7 @@ libneko_la_SOURCES += \
 	math/bcknd/device/opencl/opr_cfl.c\
 	math/bcknd/device/opencl/opr_rotate_cyc.c\
 	math/bcknd/device/opencl/ax_helm.c\
+	math/bcknd/device/opencl/ax_helm_compr.c\
 	math/bcknd/device/opencl/ax_helm_full.c\
 	krylov/bcknd/device/opencl/bicgstab.c\
 	krylov/bcknd/device/opencl/pc_jacobi.c\
@@ -757,7 +793,7 @@ libneko_la_SOURCES += \
 	fluid/bcknd/device/opencl/compressible_ops_compute_max_wave_speed.c\
 	fluid/bcknd/device/opencl/compressible_ops_compute_entropy.c\
 	fluid/bcknd/device/opencl/compressible_ops_update.c\
-	fluid/regularization/bcknd/device/opencl/entropy_viscosity.c\
+	viscous_regularization/avm/bcknd/device/opencl/entropy_viscosity.c\
 	scalar/bcknd/device/opencl/scalar_residual.c\
 	sem/bcknd/device/opencl/coef.c\
 	sem/bcknd/device/opencl/local_interpolation.c\
@@ -771,6 +807,7 @@ libneko_la_SOURCES += \
 	wall_models/bcknd/device/opencl/wall_model.c\
 	wall_models/bcknd/device/opencl/rough_log_law.c\
 	wall_models/bcknd/device/opencl/spalding.c\
+	wall_models/bcknd/device/opencl/reichardt.c\
 	wall_models/bcknd/device/opencl/richardson.c\
 	wall_models/bcknd/device/opencl/most.c\
 	lpt/bcknd/device/opencl/lpt_periodic_bc.c\
@@ -799,6 +836,7 @@ METAL_OBJS = \
 	device/metal/metal.lo\
 	math/bcknd/device/metal/math.lo\
 	math/bcknd/device/metal/ax_helm.lo\
+	math/bcknd/device/metal/ax_helm_compr.lo\
 	math/bcknd/device/metal/ax_helm_full.lo\
 	math/bcknd/device/metal/tensor.lo\
 	math/bcknd/device/metal/opr_cfl.lo\
@@ -849,6 +887,7 @@ METAL_OBJS = \
 	wall_models/bcknd/device/metal/wall_model.lo\
 	wall_models/bcknd/device/metal/rough_log_law.lo\
 	wall_models/bcknd/device/metal/spalding.lo\
+	wall_models/bcknd/device/metal/reichardt.lo\
 	wall_models/bcknd/device/metal/richardson.lo\
 	wall_models/bcknd/device/metal/most.lo\
 	lpt/bcknd/device/metal/lpt_periodic_bc.lo\
@@ -863,6 +902,7 @@ dist_noinst_DATA = \
 	device/metal/metal.m\
 	math/bcknd/device/metal/math.m\
 	math/bcknd/device/metal/ax_helm.m\
+	math/bcknd/device/metal/ax_helm_compr.m\
 	math/bcknd/device/metal/ax_helm_full.m\
 	math/bcknd/device/metal/tensor.m\
 	math/bcknd/device/metal/opr_cfl.m\
@@ -913,6 +953,7 @@ dist_noinst_DATA = \
 	wall_models/bcknd/device/metal/wall_model.m\
 	wall_models/bcknd/device/metal/rough_log_law.m\
 	wall_models/bcknd/device/metal/spalding.m\
+	wall_models/bcknd/device/metal/reichardt.m\
 	wall_models/bcknd/device/metal/richardson.m\
 	wall_models/bcknd/device/metal/most.m\
 	lpt/bcknd/device/metal/lpt_periodic_bc.m\
@@ -924,6 +965,7 @@ dist_noinst_DATA = \
 METAL_KERNELS = \
 	math/bcknd/device/metal/math_kernel.metal\
 	math/bcknd/device/metal/ax_helm_kernel.metal\
+	math/bcknd/device/metal/ax_helm_compr_kernel.metal\
 	math/bcknd/device/metal/ax_helm_full_kernel.metal\
 	math/bcknd/device/metal/tensor_kernel.metal\
 	math/bcknd/device/metal/cfl_kernel.metal\
@@ -974,6 +1016,7 @@ METAL_KERNELS = \
 	wall_models/bcknd/device/metal/wall_model_kernel.metal\
 	wall_models/bcknd/device/metal/rough_log_law_kernel.metal\
 	wall_models/bcknd/device/metal/spalding_kernel.metal\
+	wall_models/bcknd/device/metal/reichardt_kernel.metal\
 	wall_models/bcknd/device/metal/richardson_kernel.metal\
 	wall_models/bcknd/device/metal/most_kernel.metal\
 	lpt/bcknd/device/metal/lpt_periodic_bc_kernel.metal\
@@ -1021,7 +1064,7 @@ if ENABLE_ADIOS2
 # Now, use libtools to wrap everything
 
 io/nek_adios2.lo: io/nek_adios2.cpp
-	$(LIBTOOL) --tag=CXX --mode=compile $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c $< -o $@
+	$(LIBTOOL) --tag=CXX --mode=compile $(CXX) $(CXXFLAGS) $(CPPFLAGS) -I@top_builddir@/src -I@top_srcdir@/src -c $< -o $@
 
 libneko_la_LIBADD += \
         io/nek_adios2.lo
@@ -1069,7 +1112,7 @@ CLEANFILES += \
 	krylov/bcknd/device/opencl/*.cl.h\
 	fluid/bcknd/device/opencl/*.cl.h\
 	fluid/stress_formulation/bcknd/device/opencl/*.cl.h\
-	fluid/regularization/bcknd/device/opencl/*.cl.h\
+	viscous_regularization/avm/bcknd/device/opencl/*.cl.h\
 	scalar/bcknd/device/opencl/*.cl.h\
 	sem/bcknd/device/opencl/*.cl.h\
 	source_terms/bcknd/device/opencl/*.cl.h\
@@ -1121,8 +1164,11 @@ EXTRA_DIST = \
 	math/bcknd/device/cuda/cfl_kernel.h\
 	math/bcknd/device/cuda/rotate_kernel.h\
 	math/bcknd/device/cuda/ax_helm_kernel.h\
+	math/bcknd/device/cuda/ax_helm_compr_kernel.h\
 	math/bcknd/device/cuda/ax_helm_svv_one_sided_kernel.h\
 	math/bcknd/device/cuda/ax_helm_svv_one_sided_full_kernel.h\
+	math/bcknd/device/cuda/ax_helm_svv_factorized_kernel.h\
+	math/bcknd/device/cuda/ax_helm_svv_factorized_full_kernel.h\
 	math/bcknd/device/cuda/ax_helm_full_kernel.h\
 	math/bcknd/device/cuda/dmma_kernel.h\
 	math/bcknd/device/cuda/dmma_tma_kernel.h\
@@ -1137,12 +1183,13 @@ EXTRA_DIST = \
 	fluid/bcknd/device/cuda/vel_res_update_kernel.h\
 	fluid/bcknd/device/cuda/compressible_res_kernel.h\
 	fluid/bcknd/device/cuda/compressible_ops_kernel.h\
-	fluid/regularization/bcknd/device/cuda/entropy_viscosity_kernel.h\
 	fluid/stress_formulation/bcknd/device/cuda/prs_stress_res_kernel.h\
 	scalar/bcknd/device/cuda/scalar_residual_update_kernel.h\
 	sem/bcknd/device/cuda/coef_kernel.h\
 	lpt/bcknd/device/cuda/lpt_periodic_bc_kernel.h\
 	lpt/bcknd/device/cuda/lpt_wall_collision_kernel.h\
+	lpt/bcknd/device/cuda/lpt_flat_wall_collision_kernel.h\
+	lpt/bcknd/device/lpt_wall_intersect.h\
 	les/bcknd/device/cuda/sigma_nut_kernel.h\
 	les/bcknd/device/cuda/vreman_nut_kernel.h\
 	les/bcknd/device/cuda/smagorinsky_nut_kernel.h\
@@ -1151,11 +1198,13 @@ EXTRA_DIST = \
 	les/bcknd/device/cuda/deardorff_nut_kernel.h\
 	wall_models/bcknd/device/cuda/wall_model_kernel.h\
 	wall_models/bcknd/device/cuda/spalding_kernel.h\
+	wall_models/bcknd/device/cuda/reichardt_kernel.h\
 	wall_models/bcknd/device/cuda/cai_sagaut_model_ii_kernel.h\
 	wall_models/bcknd/device/cuda/rough_log_law_kernel.h\
     ale/bcknd/device/hip/ale_kinematics_kernel.h\
 	wall_models/bcknd/device/cuda/most_kernel.h\
 	wall_models/bcknd/device/cuda/richardson_kernel.h\
+	viscous_regularization/avm/bcknd/device/cuda/entropy_viscosity_kernel.h\
 	bc/bcknd/device/hip/dirichlet_kernel.h\
 	bc/bcknd/device/hip/inflow_kernel.h\
 	bc/bcknd/device/hip/zero_dirichlet_kernel.h\
@@ -1183,8 +1232,11 @@ EXTRA_DIST = \
 	math/bcknd/device/hip/cfl_kernel.h\
 	math/bcknd/device/hip/rotate_kernel.h\
 	math/bcknd/device/hip/ax_helm_kernel.h\
+	math/bcknd/device/hip/ax_helm_compr_kernel.h\
 	math/bcknd/device/hip/ax_helm_svv_one_sided_kernel.h\
 	math/bcknd/device/hip/ax_helm_svv_one_sided_full_kernel.h\
+	math/bcknd/device/hip/ax_helm_svv_factorized_kernel.h\
+	math/bcknd/device/hip/ax_helm_svv_factorized_full_kernel.h\
 	math/bcknd/device/hip/ax_helm_full_kernel.h\
 	math/bcknd/device/hip/mfma_kernel.h\
 	math/bcknd/device/hip/elem_block.h\
@@ -1199,7 +1251,6 @@ EXTRA_DIST = \
 	fluid/bcknd/device/hip/vel_res_update_kernel.h\
 	fluid/bcknd/device/hip/compressible_res_kernel.h\
 	fluid/bcknd/device/hip/compressible_ops_kernel.h\
-	fluid/regularization/bcknd/device/hip/entropy_viscosity_kernel.h\
 	fluid/stress_formulation/bcknd/device/hip/prs_stress_res_kernel.h\
 	scalar/bcknd/device/hip/scalar_residual_update_kernel.h\
 	krylov/bcknd/device/cuda/bicgstab_kernel.h\
@@ -1215,6 +1266,7 @@ EXTRA_DIST = \
 	sem/bcknd/device/hip/coef_kernel.h\
 	lpt/bcknd/device/hip/lpt_periodic_bc_kernel.h\
 	lpt/bcknd/device/hip/lpt_wall_collision_kernel.h\
+	lpt/bcknd/device/hip/lpt_flat_wall_collision_kernel.h\
 	les/bcknd/device/hip/sigma_nut_kernel.h\
 	les/bcknd/device/hip/vreman_nut_kernel.h\
 	les/bcknd/device/hip/smagorinsky_nut_kernel.h\
@@ -1223,10 +1275,12 @@ EXTRA_DIST = \
 	les/bcknd/device/hip/deardorff_nut_kernel.h\
 	wall_models/bcknd/device/hip/wall_model_kernel.h\
 	wall_models/bcknd/device/hip/spalding_kernel.h\
+	wall_models/bcknd/device/hip/reichardt_kernel.h\
 	wall_models/bcknd/device/hip/cai_sagaut_model_ii_kernel.h\
 	wall_models/bcknd/device/hip/rough_log_law_kernel.h\
 	wall_models/bcknd/device/hip/most_kernel.h\
 	wall_models/bcknd/device/hip/richardson_kernel.h\
+	viscous_regularization/avm/bcknd/device/hip/entropy_viscosity_kernel.h\
 	bc/bcknd/device/opencl/dirichlet_kernel.cl\
 	bc/bcknd/device/opencl/inflow_kernel.cl\
 	bc/bcknd/device/opencl/zero_dirichlet_kernel.cl\
@@ -1246,6 +1300,7 @@ EXTRA_DIST = \
 	math/bcknd/device/opencl/mathops_kernel.cl\
 	math/bcknd/device/opencl/dudxyz_kernel.cl\
 	math/bcknd/device/opencl/ax_helm_kernel.cl\
+	math/bcknd/device/opencl/ax_helm_compr_kernel.cl\
 	math/bcknd/device/opencl/ax_helm_full_kernel.cl\
 	math/bcknd/device/opencl/cdtp_kernel.cl\
 	math/bcknd/device/opencl/opgrad_kernel.cl\
@@ -1262,7 +1317,6 @@ EXTRA_DIST = \
 	fluid/bcknd/device/opencl/compressible_ops_compute_max_wave_speed_kernel.cl\
 	fluid/bcknd/device/opencl/compressible_ops_compute_entropy_kernel.cl\
 	fluid/bcknd/device/opencl/compressible_ops_update_kernel.cl\
-	fluid/regularization/bcknd/device/opencl/entropy_viscosity_kernel.cl\
 	scalar/bcknd/device/opencl/scalar_residual_kernel.cl\
 	gs/bcknd/device/opencl/gs_kernels.cl\
 	krylov/bcknd/device/opencl/bicgstab_kernel.cl\
@@ -1278,6 +1332,7 @@ EXTRA_DIST = \
 	wall_models/bcknd/device/opencl/wall_model_kernel.cl\
 	wall_models/bcknd/device/opencl/rough_log_law_kernel.cl\
 	wall_models/bcknd/device/opencl/spalding_kernel.cl\
+	wall_models/bcknd/device/opencl/reichardt_kernel.cl\
 	wall_models/bcknd/device/opencl/richardson_kernel.cl\
 	wall_models/bcknd/device/opencl/most_kernel.cl\
 	lpt/bcknd/device/opencl/lpt_periodic_bc_kernel.cl\
@@ -1291,12 +1346,14 @@ EXTRA_DIST = \
 	filter/bcknd/device/cuda/mapping_kernels.h\
 	filter/bcknd/device/hip/mapping_kernels.h\
 	filter/bcknd/device/opencl/mapping_kernels.cl\
+	viscous_regularization/avm/bcknd/device/opencl/entropy_viscosity_kernel.cl\
 	source_terms/bcknd/device/cuda/gradient_jump_penalty_kernel.h\
 	source_terms/bcknd/device/hip/gradient_jump_penalty_kernel.h\
 	lpt/bcknd/device/lpt_periodic_params.h\
 	device/metal/kernel_utils.h\
 	math/bcknd/device/metal/math_kernel.metal\
 	math/bcknd/device/metal/ax_helm_kernel.metal\
+	math/bcknd/device/metal/ax_helm_compr_kernel.metal\
 	math/bcknd/device/metal/ax_helm_full_kernel.metal\
 	math/bcknd/device/metal/tensor_kernel.metal\
 	math/bcknd/device/metal/cfl_kernel.metal\
@@ -1347,6 +1404,7 @@ EXTRA_DIST = \
 	wall_models/bcknd/device/metal/wall_model_kernel.metal\
 	wall_models/bcknd/device/metal/rough_log_law_kernel.metal\
 	wall_models/bcknd/device/metal/spalding_kernel.metal\
+	wall_models/bcknd/device/metal/reichardt_kernel.metal\
 	wall_models/bcknd/device/metal/richardson_kernel.metal\
 	wall_models/bcknd/device/metal/most_kernel.metal\
 	lpt/bcknd/device/metal/lpt_periodic_bc_kernel.metal\
@@ -1363,9 +1421,11 @@ EXTRA_DIST = \
 	device/opencl/check.h\
 	device/hip/check.h\
 	device/cuda/check.h\
+	device/cuda/props.h\
 	device/cuda/buffer.h\
 	device/hip/buffer.h\
 	device/hip/unified.h\
+	device/hip/props.h\
 	device/opencl/buffer.h\
 	comm/comm_nccl.h\
 	comm/comm.h\

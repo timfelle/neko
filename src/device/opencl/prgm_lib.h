@@ -68,6 +68,9 @@ extern void *gs_program;
 /** Device Ax helm kernels */
 extern void *ax_helm_program;
 
+/** Device Ax helm kernels on compressed geometric factors */
+extern void *ax_helm_compr_program;
+
 /** Device Ax helm full kernels */
 extern void *ax_helm_full_program;
 
@@ -156,6 +159,9 @@ extern void *rough_log_law_program;
 
 /** Device Spalding wall model kernels */
 extern void *spalding_program;
+
+/** Device Reichardt wall model kernels */
+extern void *reichardt_program;
 
 /** Device Richardson wall model kernels */
 extern void *richardson_program;

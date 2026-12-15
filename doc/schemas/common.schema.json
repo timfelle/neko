@@ -393,7 +393,8 @@
           "type": "boolean"
         },
         "formulation": {
-          "const": "one-sided"
+          "type": "string",
+          "enum": ["one-sided", "factorized"]
         },
         "direction": {
           "type": "string",
@@ -497,6 +498,9 @@
           "$ref": "#/$defs/numberOrRef"
         },
         "max_iterations": {
+          "$ref": "#/$defs/positiveIntegerOrRef"
+        },
+        "space_size": {
           "$ref": "#/$defs/positiveIntegerOrRef"
         },
         "monitor": {

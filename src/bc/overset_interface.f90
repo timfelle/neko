@@ -63,6 +63,7 @@ module overset_interface
   use scratch_registry, only : neko_scratch_registry
   use mpi_f08, only : MPI_Allreduce, MPI_INTEGER, MPI_SUM
   use, intrinsic :: iso_c_binding, only : c_ptr
+  use profiler, only : profiler_start_region, profiler_end_region
   use time_state, only : time_state_t
   implicit none
   private
@@ -262,17 +263,17 @@ contains
     call this%z_dof%init(this%dof%size(), 'z')
 
     if (NEKO_BCKND_DEVICE .eq. 1) then
-       call device_copy(this%x_dof%x_d, this%dof%x_d, this%dof%size())
-       call device_copy(this%y_dof%x_d, this%dof%y_d, this%dof%size())
-       call device_copy(this%z_dof%x_d, this%dof%z_d, this%dof%size())
+       call device_copy(this%x_dof%x_d, this%dof%x%x_d, this%dof%size())
+       call device_copy(this%y_dof%x_d, this%dof%y%x_d, this%dof%size())
+       call device_copy(this%z_dof%x_d, this%dof%z%x_d, this%dof%size())
 
        call this%x_dof%copy_from(DEVICE_TO_HOST, sync = .false.)
        call this%y_dof%copy_from(DEVICE_TO_HOST, sync = .false.)
        call this%z_dof%copy_from(DEVICE_TO_HOST, sync = .true.)
     else
-       call copy(this%x_dof%x, this%dof%x, this%dof%size())
-       call copy(this%y_dof%x, this%dof%y, this%dof%size())
-       call copy(this%z_dof%x, this%dof%z, this%dof%size())
+       call copy(this%x_dof%x, this%dof%x%x, this%dof%size())
+       call copy(this%y_dof%x, this%dof%y%x, this%dof%size())
+       call copy(this%z_dof%x, this%dof%z%x, this%dof%size())
     end if
 
   end subroutine overset_interface_init_from_components
@@ -358,6 +359,7 @@ contains
     end if
 
     if (strong_) then
+       call profiler_start_region('Overset scalar apply')
        !$omp single
        if (.not. this%updated) then
           call this%update(time)
@@ -366,6 +368,7 @@ contains
        !$omp end single
 
        call masked_copy_0(x, this%bc_s%field_bc%x, this%msk, n, this%msk(0))
+       call profiler_end_region('Overset scalar apply')
     end if
 
   end subroutine overset_interface_apply_scalar
@@ -389,6 +392,7 @@ contains
     end if
 
     if (strong_) then
+       call profiler_start_region('Overset scalar apply')
        !$omp single
        if (.not. this%updated) then
           call this%update(time)
@@ -400,6 +404,7 @@ contains
           call device_masked_copy_0(x_d, this%bc_s%field_bc%x_d, &
                this%bc_s%msk_d, this%bc_s%dof%size(), this%msk(0), strm)
        end if
+       call profiler_end_region('Overset scalar apply')
     end if
 
   end subroutine overset_interface_apply_scalar_dev
@@ -483,10 +488,14 @@ contains
     real(kind=rp) :: iextm_coeffs(4)
     logical :: new_tstep
 
+    call profiler_start_region('Overset scalar update')
+
     !> Change the coordinates of the interface if set up by the user
     call this%morph_interface(this%interface_dof, this%interface_field, &
          this%interface_dof_mask, time, this%name, &
          this%find_interface)
+
+    call profiler_start_region('Overset scalar interp')
 
     !> Find points if needed - later make sure only in first substep
     if (this%find_interface) then
@@ -510,7 +519,11 @@ contains
     if (.not. this%restart_pending) then
        call this%interface_interpolator%evaluate_masked(this%s_interface%x, &
             s%x, this%domain_element_mask, .false.)
+    end if
 
+    call profiler_end_region('Overset scalar interp')
+
+    if (.not. this%restart_pending) then
        if (this%log) then
           call this%log_interface_error_(s)
        end if
@@ -519,6 +532,7 @@ contains
     new_tstep = time%tstep .ne. this%last_tstep
 
     if (new_tstep) then
+       call profiler_start_region('Overset scalar extrap')
        this%last_tstep = time%tstep
 
        call this%s_interface_lag%update()
@@ -535,6 +549,7 @@ contains
        end do
 
        this%restart_pending = .false.
+       call profiler_end_region('Overset scalar extrap')
     end if
 
     ! Preserve the IEXT prediction on the first pass of every physical
@@ -545,6 +560,8 @@ contains
          this%s_interface, this%interface_dof_mask, this%bc_s%dof%size())
 
     nullify(s)
+
+    call profiler_end_region('Overset scalar update')
 
   end subroutine overset_interface_update
 
@@ -662,11 +679,11 @@ contains
   subroutine gather_interface_dofs_(this)
     class(overset_interface_t), intent(inout) :: this
 
-    call vector_masked_gather_copy(this%x_interface_dof, this%dof%x(:,1,1,1), &
+    call vector_masked_gather_copy(this%x_interface_dof, this%dof%x%x(:,1,1,1), &
          this%interface_dof_mask, this%dof%size())
-    call vector_masked_gather_copy(this%y_interface_dof, this%dof%y(:,1,1,1), &
+    call vector_masked_gather_copy(this%y_interface_dof, this%dof%y%x(:,1,1,1), &
          this%interface_dof_mask, this%dof%size())
-    call vector_masked_gather_copy(this%z_interface_dof, this%dof%z(:,1,1,1), &
+    call vector_masked_gather_copy(this%z_interface_dof, this%dof%z%x(:,1,1,1), &
          this%interface_dof_mask, this%dof%size())
 
     call this%x_interface_dof%copy_from(DEVICE_TO_HOST, sync = .false.)

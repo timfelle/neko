@@ -117,12 +117,12 @@ contains
     call this%free()
 
     !Initialize vol_flow (if there is a forced volume flow)
-    call json_get_or_lookup(params, 'case.fluid.flow_rate_force.direction', &
+    call json_get_or_lookup(params, 'flow_rate_force.direction', &
          direction)
-    call json_get_or_lookup(params, 'case.fluid.flow_rate_force.value', rate)
-    call json_get(params, 'case.fluid.flow_rate_force.use_averaged_flow',&
+    call json_get_or_lookup(params, 'flow_rate_force.value', rate)
+    call json_get(params, 'flow_rate_force.use_averaged_flow',&
          average)
-    call json_get_or_default(params, 'case.fluid.flow_rate_force.log', &
+    call json_get_or_default(params, 'flow_rate_force.log', &
          log_output, .true.)
 
     this%flow_dir = direction
@@ -189,12 +189,12 @@ contains
          u_vol => this%u_vol, v_vol => this%v_vol, w_vol => this%w_vol)
 
       n = c_Xh%dof%size()
-      xlmin = glmin(c_Xh%dof%x, n)
-      xlmax = glmax(c_Xh%dof%x, n)
-      ylmin = glmin(c_Xh%dof%y, n) !  for Y!
-      ylmax = glmax(c_Xh%dof%y, n)
-      zlmin = glmin(c_Xh%dof%z, n) !  for Z!
-      zlmax = glmax(c_Xh%dof%z, n)
+      xlmin = glmin(c_Xh%dof%x%x, n)
+      xlmax = glmax(c_Xh%dof%x%x, n)
+      ylmin = glmin(c_Xh%dof%y%x, n) !  for Y!
+      ylmax = glmax(c_Xh%dof%y%x, n)
+      zlmin = glmin(c_Xh%dof%z%x, n) !  for Z!
+      zlmax = glmax(c_Xh%dof%z%x, n)
       if (this%flow_dir .eq. 1) then
          this%domain_length = xlmax - xlmin
       end if

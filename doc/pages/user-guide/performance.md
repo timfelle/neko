@@ -126,8 +126,8 @@ The two formulations are:
 Five operators ship a third, which hands the tensor contractions of an
 element to the matrix units of the device rather than to the ordinary
 FMA pipes: on CUDA `Ax` (scalar and vector), `opgrad`, `dudxyz`, `conv1`
-and `cdtp`; on HIP the same five less the vector `Ax`, which has no matrix
-core kernel. `convect_scalar` and `lambda2` have no such variant on either
+and `cdtp`; on HIP the same five, the vector `Ax` included.
+`convect_scalar` and `lambda2` have no such variant on either
 backend and keep tuning the two.
 
 - the **dmma** variant on CUDA, which stages a cube in shared memory
@@ -137,11 +137,11 @@ backend and keep tuning the two.
   the eight tiles of a contraction among themselves.
 - the **mfma** variant on HIP, which stages the element in LDS and issues
   each contraction on the matrix cores as a `D * U` GEMM with `M = lx`,
-  `N = lx^2` and `K = lx`. Double precision uses the batched `4x4x4`
-  tile, which is fully utilised in `M` for any `lx < 16`; single
-  precision uses `16x16x4`, there being no `4x4x4` instruction for it.
-  Its geometry parameter is the number of *wavefronts per block* (1, 2,
-  4 or 8).
+  `N = lx^2` and `K = lx`. Each precision has a batched tile, `4x4x4` in
+  double precision and `4x4x1` in single, and the `16x16x4` tile, and the
+  Helmholtz operator measures the two against each other. Its geometry
+  parameters are the number of *wavefronts per block* (1, 2, 4, 8 or 16)
+  and the tile.
 
 Padding the dmma cube to `8^3` keeps every tile full, so no lane ever has
 to test an index, but it is exact only at `lx = 8`: at `lx = 4` just 64
@@ -177,7 +177,9 @@ surplus wavefronts are given an element of their own: the block covers
 `eb` elements, as many as the `ceil(lx^2/16)` groups leave wavefronts
 for and rounded down to a power of two so that it divides `nwf`, and
 `wpe = nwf / eb` wavefronts cooperate on each, the staging, geometry and
-write-back passes parallelising over the whole block either way. At
+write-back passes parallelising over the wavefronts that own the element
+rather than over the whole block --- only the derivative matrices are
+staged block-wide. At
 `lx = 4` with eight wavefronts that is eight elements, one each, with
 nothing idle; at `lx = 12` it is one element and eight cooperating
 wavefronts.
@@ -281,18 +283,63 @@ fifteen for `conv1` and five for `cdtp`. The variants that stage past
 48 kB additionally check that the device will grant a block the shared
 memory they need.
 
-@note The mfma variant covers `4 <= lx <= 12` in *both* precisions, on
-gfx90a (MI250X) and gfx942 (MI300A / MI300X), for the scalar `Ax`,
-`opgrad`, `dudxyz`, `conv1` and `cdtp` --- there is no vector mfma
-kernel. `v_mfma_f32_16x16x4f32` is true IEEE fp32, so a single precision
-build loses nothing in accuracy there; the upper order bound is the LDS
-needed to keep the staged cubes resident, not the instruction.
+@note The mfma search has a second dimension for every operator that
+offers it:
+which matrix core tile the contraction is issued on. In double precision
+the batched `v_mfma_f64_4x4x4f64` tile fills `M = lx < 16` exactly, where
+`v_mfma_f64_16x16x4f64` wastes half its rows at `lx = 8` --- but it runs at
+128 rather than 256 flop per cycle per compute unit, owes four cycles on
+each step of an accumulate chain where the large tile owes none, and
+re-reads its second operand once per M-tile, which is two to three times
+the shared memory traffic. Counting issues and cycles, the small tile wins
+by 2x at `lx = 4`, the two are within about 10% of each other from `lx = 5`
+to `8`, and the large tile wins by 1.5x from `lx = 9` up. In single
+precision the batched tile is `v_mfma_f32_4x4x1f32`: sixteen independent
+`4x4` outer products per instruction at the full 256 flop per cycle per
+compute unit, with no wait states on its accumulate chain, so it keeps the
+small tile's `M` utilisation without the double precision rate penalty ---
+half the matrix core cycles of `16x16x4` at `lx = 8` and, because its
+sixteen blocks can take columns from different elements, a quarter at
+`lx = 4` and a thirty-second at `lx = 2`. Its lane layout is the one AMD's
+matrix instruction calculator documents, which reproduces the double
+precision layout that was read out on hardware, but it has not itself been
+measured; that is what the verification pass below is for. The tile was a
+compile-time choice until the accounting was redone, which is exactly the
+kind of decision the tuner exists to make, so both tiles are candidates in
+both precisions --- ten per order, five wavefront counts on each.
+`-DMFMA_F64_USE_16X16` and `-DMFMA_F32_USE_16X16` collapse a precision onto
+its `16x16x4` tile. The double precision tiles reproduce a reference to
+machine precision and give bit-identical results, so nothing but time is at
+stake in trying them.
+
+@note The mfma variant covers `4 <= lx <= 12` in double precision and
+`2 <= lx <= 12` in single, on gfx90a (MI250X) and gfx942 (MI300A / MI300X),
+for the scalar and vector `Ax`, `opgrad`, `dudxyz`, `conv1` and `cdtp`.
+`v_mfma_f32_16x16x4f32` and `v_mfma_f32_4x4x1f32` are true IEEE fp32, so a
+single precision build loses nothing in accuracy there. The upper order
+bound is the LDS needed to keep the staged cubes resident, not the
+instruction; the lower one is where the batched single precision tile still
+fills, sixteen `lx = 2` elements or four `lx = 4` elements to one
+instruction, which is aimed at p-multigrid the way the dmma packing is.
 Availability is confirmed by launching a probe kernel that reports
 whether the device pass really was compiled for a matrix core
 architecture, rather than by reading the device properties: a code
 object selected from a fat binary built for something else would
 otherwise turn the strategy into a silent no-op, launching, writing
 nothing, and leaving stale values in the output.
+
+@note Every candidate the HIP tuner is about to time is first verified: run
+once on a synthetic non-zero input and compared with the reference
+formulation's result on the same input, the 1d kernel's first candidate
+where there is one and the kstep kernel's where there is not. A candidate
+whose max-norm difference exceeds `NEKO_TUNE_VERIFY_TOL` times the
+reference's max-norm (`1e-4` in single precision, `1e-10` in double; a
+layout detector rather than an accuracy test, since a layout error reads as
+O(1)) is reported as `REJECTED` with both norms and dropped from the
+comparison, so it can be measured but cannot win. The synthetic input is
+what makes the pass conclusive on the first call of an operator, which can
+land on a zero field that every layout reproduces; the geometry and metrics
+stay the case's own. `NEKO_TUNE_VERIFY=0` turns the pass off.
 
 @note Neither variant is a free win to expect. `Ax` is strongly bandwidth
 bound, roughly 1.6 flop/byte at `lx = 8` against a ridge point near 9 on
@@ -306,19 +353,31 @@ on a given part is exactly what the tuner measures.
 The vector (three component) Helmholtz operator runs its own search,
 reported as a separate `Autotune Ax vector` section: the elements per
 block of its kstep variant against, on CUDA, the warp counts of a vector
-dmma variant and of the two TMA staged forms of it. It has no 1d
-formulation, so `NEKO_AUTOTUNE=1D` selects kstep there, and no matrix
-core variant on HIP, where the vector search is the elements per block
-sweep alone. Blocking is not expected to pay much for the vector kernels
+dmma variant and of the two TMA staged forms of it, and on HIP the
+wavefront counts of a vector mfma variant. It has no 1d
+formulation, so `NEKO_AUTOTUNE=1D` selects kstep there.
+Blocking is not expected to pay much for the vector kernels
 --- they sit at 254-255 registers, where a wider block changes threads
 per block but not registers per thread, so it only saves the derivative
 matrix loads --- but it is swept rather than assumed. Because the three
-components share one set of geometric factors, the dmma variant reads
-them once into registers and runs the components through the same staged
-cubes rather than staging twelve of them. On GH200 at `lx = 8` that
-loses narrowly to kstep --- holding the factors costs occupancy --- so
-it is there for the low order end, where the register cost falls away
+components share one set of geometric factors, the matrix unit variants
+read them once into registers and run the components through the same
+staged cubes rather than staging twelve of them. On GH200 at `lx = 8`
+that loses narrowly to kstep --- holding the factors costs occupancy ---
+so it is there for the low order end, where the register cost falls away
 and the shared memory footprint does not.
+
+The mfma form makes the same trade, but decides it per instantiation
+rather than taking it everywhere. A thread holds seven values for each of
+the `ceil(lx^3 / (64 * wpe))` points it owns, which is one point and
+fourteen registers where eight wavefronts cooperate on an `lx = 8`
+element and twenty seven points and 378 registers where a single
+wavefront takes an `lx = 12` one, against the 256 a lane addresses. The
+factors are therefore kept in registers only while they fit a 64 register
+budget, and re-read from global memory per component otherwise, on the
+expectation that an element read moments earlier is still in L2. Which
+side of that line a candidate falls on follows from `lx` and the
+wavefront count, so it adds no tuner dimension.
 
 Within each formulation the tuner also sweeps a geometry parameter. For
 the kstep kernels this is the number of *elements per thread block*: a
@@ -362,14 +421,24 @@ form
 on CUDA, where the second field is the elements packed into one cube, and
 
 ```
-  MFMA  4wf 1 e:    136.40 us/call
-  MFMA  8wf 1 e:    136.40 us/call
+  MFMA  4x4x4 4wf 1 e:    136.40 us/call
+  MFMA  4x4x4 8wf 2 e:    136.40 us/call
 ```
 
-on HIP, where it is the elements per block that the wavefront count
-implies. The chosen line names the same pair, as
+on HIP, where the first field is the matrix core tile and the last the
+elements per block that the wavefront count implies. The vector operator's
+matrix core lines carry one more field, `reg` or `glob`, saying whether that
+candidate held the geometric
+factors in registers across the three components or re-read them from
+global memory for each one --- which follows from the order and the
+wavefront count rather than being swept, so neighbouring candidates can
+differ in memory traffic as well as in block shape. At `lx = 8` in double
+precision the single wavefront candidate reports `glob` and the rest
+`reg`; at `lx = 12` only the eight wavefront candidate reports `reg`.
+
+The chosen line names the same pair, as
 `Chose        : 3 (DMMA, 2 warps, 8 elem/blk)` or
-`Chose        : 3 (MFMA, 4 wf, 1 elem/block)`.
+`Chose        : 3 (MFMA 4x4x4, 4 wf, 1 elem/blk)`.
 
 At `lx = 8` on Hopper the TMA staged variants add lines of their own,
 which carry no element count --- they stage a single element by

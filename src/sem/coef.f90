@@ -34,13 +34,14 @@
 module coefs
   use gather_scatter, only : gs_t
   use gs_ops, only : GS_OP_ADD
-  use neko_config, only : NEKO_BCKND_DEVICE, NEKO_BCKND_OPENCL
-  use num_types, only : rp, sp, dp
+  use neko_config, only : NEKO_BCKND_DEVICE, NEKO_BCKND_OPENCL, &
+       NEKO_BCKND_SX, NEKO_BCKND_XSMM
+  use num_types, only : rp
   use dofmap, only : dofmap_t
+  use metric_diagnostics, only : metric_diagnostics_t
   use space, only : space_t
   use math, only : rone, invcol1, addcol3, subcol3, copy, &
-       chsign, rzero, invers2, glsum, glmax, NEKO_EPS, &
-       eig_sym2, eig_sym3
+       chsign, rzero, invers2, glsum, NEKO_EPS
   use logger, only : neko_log, LOG_SIZE
   use mesh, only : mesh_t
   use device_math, only : device_rone, device_invcol1, &
@@ -60,16 +61,6 @@ module coefs
   implicit none
   private
 
-  !> Largest metric condition number for which single precision storage of the
-  !! geometric factors \f$ G_{ij} \f$ is considered safe.
-  !!
-  !! The hard limit is \f$ 1/\epsilon_{sp} \approx 1.7\times 10^{7} \f$, past
-  !! which rounding swamps the smallest eigenvalue of the metric and the element
-  !! operator can lose positive definiteness. This keeps three orders of margin,
-  !! which accepts isotropic, graded and channel interior meshes and rejects
-  !! wall resolved ones. See coef_metric_condition().
-  real(kind=rp), public, parameter :: NEKO_METRIC_COND_SP = 1.0e4_rp
-
   !> Retain every coefficient. The default, and the only scope that supports
   !! recompute_metrics(), generate_cyclic_bc(), get_area(), get_normal() and
   !! any consumer of jac, jacinv, Binv or the derivative arrays.
@@ -81,7 +72,7 @@ module coefs
   !! B, and Binv, area and the facet normals are never read by an operator, so
   !! all of them are released once the metrics are built. The work feeding only
   !! those is skipped as well: the facet metrics, the gather-scatter behind
-  !! Binv, the volume reduction and the metric condition estimate.
+  !! Binv, the volume reduction and the metric conditioning diagnostic.
   !!
   !! Intended for multigrid levels, which read nothing else -- see hsmg_init()
   !! and phmg_init(). The geometry cannot be rebuilt without the derivative
@@ -104,33 +95,28 @@ module coefs
      !> Geometric factors \f$ G_{23} \f$
      real(kind=rp), allocatable :: G23(:,:,:,:)
 
-     !> Largest condition number of the metric tensor over the mesh, global
-     !! across ranks. Zero until coef_metric_condition() has been called.
-     real(kind=rp) :: metric_cond = 0.0_rp
-     !> Quadrature points whose metric tensor is not positive definite, i.e.
-     !! degenerate or inverted elements. Global across ranks.
-     integer :: metric_degenerate = 0
-     !> Whether the metric is well enough conditioned to store \f$ G_{ij} \f$
-     !! in single precision, i.e. metric_cond <= NEKO_METRIC_COND_SP and no
-     !! degenerate points. coef_metric_condition() warns when a single
-     !! precision build trips the condition limit; a future reduced precision
-     !! storage path on a double precision build should gate on this flag and
-     !! report when it declines.
-     logical :: metric_sp_safe = .false.
+     !> Conditioning diagnostics of the geometric factors.
+     type(metric_diagnostics_t) :: metric_diagnostics
      !> Compressed geometric factors \f$ G_{11} \f$
-     real(kind=rp), allocatable :: G11_compressed(:,:,:,:)
+     real(kind=rp), allocatable :: G11_compr(:,:,:,:)
      !> Compressed geometric factors \f$ G_{22} \f$
-     real(kind=rp), allocatable :: G22_compressed(:,:,:,:)
+     real(kind=rp), allocatable :: G22_compr(:,:,:,:)
      !> Compressed geometric factors \f$ G_{33} \f$
-     real(kind=rp), allocatable :: G33_compressed(:,:,:,:)
+     real(kind=rp), allocatable :: G33_compr(:,:,:,:)
      !> Compressed geometric factors \f$ G_{12} \f$
-     real(kind=rp), allocatable :: G12_compressed(:,:,:,:)
+     real(kind=rp), allocatable :: G12_compr(:,:,:,:)
      !> Compressed geometric factors \f$ G_{13} \f$
-     real(kind=rp), allocatable :: G13_compressed(:,:,:,:)
+     real(kind=rp), allocatable :: G13_compr(:,:,:,:)
      !> Compressed geometric factors \f$ G_{23} \f$
-     real(kind=rp), allocatable :: G23_compressed(:,:,:,:)
+     real(kind=rp), allocatable :: G23_compr(:,:,:,:)
      !> Compressed geometric factors lookup indices
      integer, allocatable :: compression_inds(:)
+     !> Whether the compressed geometric factors are kept in step with the
+     !! geometry, see enable_geo_compression().
+     logical :: geo_compression = .false.
+     !> Relative tolerance under which two elements share their compressed
+     !! geometric factors.
+     real(kind=rp) :: geo_compression_tol = 0.0_rp
 
      real(kind=rp), allocatable :: mult(:,:,:,:) !< Multiplicity
      !> generate mapping data between element and reference element
@@ -192,6 +178,13 @@ module coefs
      type(c_ptr) :: G12_d = C_NULL_PTR
      type(c_ptr) :: G13_d = C_NULL_PTR
      type(c_ptr) :: G23_d = C_NULL_PTR
+     type(c_ptr) :: G11_compr_d = C_NULL_PTR
+     type(c_ptr) :: G22_compr_d = C_NULL_PTR
+     type(c_ptr) :: G33_compr_d = C_NULL_PTR
+     type(c_ptr) :: G12_compr_d = C_NULL_PTR
+     type(c_ptr) :: G13_compr_d = C_NULL_PTR
+     type(c_ptr) :: G23_compr_d = C_NULL_PTR
+     type(c_ptr) :: compression_inds_d = C_NULL_PTR
      type(c_ptr) :: dxdr_d = C_NULL_PTR
      type(c_ptr) :: dydr_d = C_NULL_PTR
      type(c_ptr) :: dzdr_d = C_NULL_PTR
@@ -240,6 +233,8 @@ module coefs
      procedure, pass(this) :: generate_cyclic_bc => coef_generate_cyclic_bc
      procedure, pass(this) :: recompute_metrics => coef_recompute_metrics
      procedure, pass(this) :: metric_condition => coef_metric_condition
+     procedure, pass(this) :: enable_geo_compression => &
+          coef_enable_geo_compression
      procedure, pass(this) :: enable_B_history => coef_enable_lagged_mass
      procedure, pass(this) :: update_B_history => coef_update_lagged_mass
      generic :: init => init_empty, init_all
@@ -442,11 +437,9 @@ contains
 
     call coef_generate_geo(this)
 
-    ! call coef_generate_geo_compressed(this)
-
     ! Both are dead weight under COEF_OPERATOR: nothing reads the facet
-    ! metrics, and the condition estimate is a per-point eigenvalue solve
-    ! plus two reductions spent on a diagnostic no one consumes.
+    ! metrics, and the conditioning diagnostic is two per-point eigenvalue
+    ! solves plus three reductions spent on something no one consumes yet.
     if (this%scope .eq. COEF_FULL) then
        call coef_metric_condition(this)
 
@@ -559,33 +552,9 @@ contains
        deallocate(this%G23)
     end if
 
-    if (allocated(this%G11_compressed)) then
-       deallocate(this%G11_compressed)
-    end if
-
-    if (allocated(this%compression_inds)) then
-       deallocate(this%compression_inds)
-    end if
-
-    if (allocated(this%G22_compressed)) then
-       deallocate(this%G22_compressed)
-    end if
-
-    if (allocated(this%G33_compressed)) then
-       deallocate(this%G33_compressed)
-    end if
-
-    if (allocated(this%G12_compressed)) then
-       deallocate(this%G12_compressed)
-    end if
-
-    if (allocated(this%G13_compressed)) then
-       deallocate(this%G13_compressed)
-    end if
-
-    if (allocated(this%G23_compressed)) then
-       deallocate(this%G23_compressed)
-    end if
+    call coef_free_geo_compr(this)
+    this%geo_compression = .false.
+    this%geo_compression_tol = 0.0_rp
 
     if (allocated(this%mult)) then
        if (NEKO_BCKND_DEVICE .eq. 1) call device_unmap(this%mult, this%mult_d)
@@ -953,7 +922,7 @@ contains
          dxds => c%dxds, dyds => c%dyds, dzds => c%dzds, &
          dxdt => c%dxdt, dydt => c%dydt, dzdt => c%dzdt, &
          dx => c%Xh%dx, dy => c%Xh%dy, dz => c%Xh%dz, &
-         x => c%dof%x, y => c%dof%y, z => c%dof%z, &
+         x => c%dof%x%x, y => c%dof%y%x, z => c%dof%z%x, &
          lx => c%Xh%lx, ly => c%Xh%ly, lz => c%Xh%lz, &
          dyt => c%Xh%dyt, dzt => c%Xh%dzt, &
          jacinv => c%jacinv, jac => c%jac)
@@ -964,7 +933,7 @@ contains
               c%dsdx_d, c%dsdy_d, c%dsdz_d, c%dtdx_d, c%dtdy_d, c%dtdz_d, &
               c%dxdr_d, c%dydr_d, c%dzdr_d, c%dxds_d, c%dyds_d, c%dzds_d, &
               c%dxdt_d, c%dydt_d, c%dzdt_d, c%Xh%dx_d, c%Xh%dy_d, c%Xh%dz_d, &
-              c%dof%x_d, c%dof%y_d, c%dof%z_d, c%jacinv_d, c%jac_d, &
+              c%dof%x%x_d, c%dof%y%x_d, c%dof%z%x_d, c%jacinv_d, c%jac_d, &
               c%Xh%lx, c%msh%nelv)
 
          ! copy to host only at initialization.
@@ -1256,30 +1225,9 @@ contains
 
   end subroutine coef_generate_geo
 
-  !> Compute the largest condition number of the metric tensor over the mesh
-  !!
-  !! The stored geometric factors are \f$ G = w_3 J M \f$, where \f$ M \f$ is
-  !! the metric matrix at a quadrature point. Both \f$ w_3 \f$ and the Jacobian
-  !! are scalar multipliers, so \f$ \kappa(G) = \kappa(M) \f$ and the condition
-  !! number of the stored \f$ G_{ij} \f$ is a pure property of the element
-  !! geometry.
-  !!
-  !! It matters when \f$ G_{ij} \f$ is stored in a lower precision than it was
-  !! computed in. Rounding each entry perturbs it by the unit roundoff
-  !! \f$ \epsilon \f$, hence the eigenvalues by up to
-  !! \f$ \epsilon \lambda_{max} \f$, so the rounded tensor stays positive
-  !! definite -- and the Helmholtz operator therefore stays a valid SPD
-  !! discretisation -- only while \f$ \kappa(G) \ll 1/\epsilon \f$: about
-  !! \f$ 1.7\times 10^{7} \f$ in single precision against
-  !! \f$ 9\times 10^{15} \f$ in double. Below that limit the rounding is a
-  !! \f$ \sim\epsilon \f$ perturbation of the diffusion coefficient and the
-  !! solution moves by the same order; past it the local operator can turn
-  !! indefinite and a Krylov solve breaks down rather than degrading.
-  !!
-  !! \f$ \kappa \f$ grows as the square of the element aspect ratio, and skew
-  !! compounds it, so a wall resolved boundary layer can come within a factor
-  !! of ten of the single precision limit while remaining ten orders clear of
-  !! the double precision one.
+
+  !> Compute the conditioning diagnostics of the geometric factors and
+  !! log them, see metric_diagnostics_t.
   !!
   !! @note On device builds the host copy of \f$ G_{ij} \f$ is only refreshed
   !! at initialization, so this refreshes it itself when called later. It is
@@ -1287,10 +1235,7 @@ contains
   !! significantly should invoke it explicitly.
   subroutine coef_metric_condition(this)
     class(coef_t), intent(inout) :: this
-    real(kind=dp) :: e1, e2, e3, scal
-    real(kind=rp) :: kmax, tmp(1)
-    integer :: i, j, k, e, n, ndeg, ndeg_glb, ierr
-    character(len=LOG_SIZE) :: log_buf
+    integer :: n
 
     n = this%dof%size()
 
@@ -1310,101 +1255,90 @@ contains
             sync = .true.)
     end if
 
-    kmax = 0.0_rp
-    ndeg = 0
-
-    do e = 1, this%msh%nelv
-       do k = 1, this%Xh%lz
-          do j = 1, this%Xh%ly
-             do i = 1, this%Xh%lx
-
-                ! Scale out the magnitude before the eigenvalue solve; the
-                ! condition number is invariant under it and w3*J spans a
-                ! wide range within an element
-                scal = max(abs(real(this%G11(i,j,k,e), dp)), &
-                           abs(real(this%G22(i,j,k,e), dp)))
-                scal = max(scal, abs(real(this%G33(i,j,k,e), dp)))
-                scal = max(scal, abs(real(this%G12(i,j,k,e), dp)))
-                scal = max(scal, abs(real(this%G13(i,j,k,e), dp)))
-                scal = max(scal, abs(real(this%G23(i,j,k,e), dp)))
-
-                if (scal .le. 0.0_dp) then
-                   ndeg = ndeg + 1
-                   cycle
-                end if
-
-                if (this%msh%gdim .eq. 2) then
-                   call eig_sym2(real(this%G11(i,j,k,e), dp) / scal, &
-                        real(this%G22(i,j,k,e), dp) / scal, &
-                        real(this%G12(i,j,k,e), dp) / scal, e1, e3)
-                else
-                   call eig_sym3(real(this%G11(i,j,k,e), dp) / scal, &
-                        real(this%G22(i,j,k,e), dp) / scal, &
-                        real(this%G33(i,j,k,e), dp) / scal, &
-                        real(this%G12(i,j,k,e), dp) / scal, &
-                        real(this%G13(i,j,k,e), dp) / scal, &
-                        real(this%G23(i,j,k,e), dp) / scal, e1, e2, e3)
-                end if
-
-                if (e3 .le. 0.0_dp) then
-                   ndeg = ndeg + 1
-                else
-                   kmax = max(kmax, real(e1 / e3, rp))
-                end if
-
-             end do
-          end do
-       end do
-    end do
-
-    tmp(1) = kmax
-    this%metric_cond = glmax(tmp, 1)
-
-    call MPI_Allreduce(ndeg, ndeg_glb, 1, MPI_INTEGER, MPI_SUM, &
-         NEKO_COMM, ierr)
-    this%metric_degenerate = ndeg_glb
-
-    this%metric_sp_safe = (this%metric_degenerate .eq. 0) .and. &
-         (this%metric_cond .le. NEKO_METRIC_COND_SP)
-
-    write(log_buf, '(A,ES12.5)') 'Metric condition : ', this%metric_cond
-    call neko_log%message(log_buf)
-
-    ! G_ij is stored in rp, so the limit only bites on a single precision
-    ! build. Reported rather than fatal: the threshold keeps three
-    ! orders of margin below 1/eps_sp, so crossing it makes the loss of
-    ! positive definiteness possible, not certain, and the run may well be
-    ! fine. On a double precision build there is nothing at risk yet, and a
-    ! warning on every wall resolved mesh would be pure noise.
-    if (rp .eq. sp .and. this%metric_cond .gt. NEKO_METRIC_COND_SP) then
-       write(log_buf, '(A,ES12.5)') &
-            'Metric too ill conditioned for single precision, limit ', &
-            NEKO_METRIC_COND_SP
-       call neko_log%warning(log_buf)
-       call neko_log%message('Geometric factors may lose positive ' // &
-            'definiteness, consider a double precision build')
-    end if
-
-    ! A metric that is not positive definite is a degenerate or inverted
-    ! element, which is a mesh problem in any precision. Reported rather than
-    ! fatal, since this is a diagnostic and the rest of the setup may still
-    ! want to run
-    if (this%metric_degenerate .gt. 0) then
-       write(log_buf, '(A,I0)') &
-            'Non positive definite metric at points: ', this%metric_degenerate
-       call neko_log%error(log_buf)
-    end if
+    call this%metric_diagnostics%compute(this%G11, this%G22, this%G33, &
+         this%G12, this%G13, this%G23, this%msh%gdim)
 
   end subroutine coef_metric_condition
 
+  !> Enable compressed geometric factors.
+  !! @details Builds processor-local compressed copies of the geometric
+  !! factors, see coef_generate_geo_compr(), for the operators that read
+  !! them, e.g. ax_helm_compr_cpu_t, and rebuilds them with the geometry
+  !! in recompute_metrics(). The copies are read by the CPU, SX and device
+  !! backends, so nothing is built on the XSMM backend. Collective.
+  !! Like the other diagnostics, the statistics are only logged under
+  !! COEF_FULL, not for the operator-only coefficients of multigrid levels.
+  !! @param tol Tolerance on the difference of the geometric factors, summed
+  !! over the element, under which two elements share them, defaults to 1e-7.
+  subroutine coef_enable_geo_compression(this, tol)
+    class(coef_t), intent(inout) :: this
+    real(kind=rp), intent(in), optional :: tol
+
+    if (.not. this%coef_metrics_initialized) then
+       call neko_error('Geometric factors must be generated before they ' // &
+            'are compressed')
+    end if
+
+    if (present(tol)) then
+       if (tol .lt. 0.0_rp) then
+          call neko_error('Geometric factor compression tolerance must ' // &
+               'be non-negative')
+       end if
+    end if
+
+    if (NEKO_BCKND_XSMM .eq. 1) then
+       if (this%scope .eq. COEF_FULL) then
+          call neko_log%section('Compressed G')
+          call neko_log%message('Not built for the XSMM backend')
+          call neko_log%end_section()
+       end if
+       return
+    end if
+
+    this%geo_compression_tol = 1.0E-7_rp
+    if (present(tol)) then
+       this%geo_compression_tol = tol
+    end if
+
+    this%geo_compression = .true.
+    call coef_generate_geo_compr(this, this%scope .eq. COEF_FULL)
+
+  end subroutine coef_enable_geo_compression
+
   !> Compute processor-local compressed versions of mappings Gij
+  !! @details Elements whose geometric factors agree share one copy of them
+  !! in Gij_compr, and compression_inds maps each element to its copy. An
+  !! element agrees with the first element of a copy when the absolute
+  !! differences of their factors, summed over the quadrature points with the
+  !! off-diagonal factors counted twice, are at most geo_compression_tol.
+  !! Each element is compared with every copy found before it.
+  !! @param verbose Whether to log global statistics, which is collective.
   !! @note This could be faster with various tweaks
-  subroutine coef_generate_geo_compressed(c)
+  subroutine coef_generate_geo_compr(c, verbose)
     type(coef_t), intent(inout) :: c
-    integer :: e, m, i, lxyz, m_max
+    logical, intent(in) :: verbose
+    integer :: e, m, i, lxyz, m_max, ierr, n
     integer, allocatable :: c_inds_rev(:) ! reverse compression indices map
-    real(kind=rp) :: ctol = 1.0E-7_rp
-    real(kind=rp) :: diff = 0.0_rp
+    integer :: stats(2), glb_stats(2)
+    real(kind=rp) :: ctol, diff
+    character(len=LOG_SIZE) :: log_buf
+
+    call coef_free_geo_compr(c)
+
+    ! On a device backend the host factors are only current after
+    ! initialization, while recompute_metrics() updates the device ones
+    if (NEKO_BCKND_DEVICE .eq. 1) then
+       n = c%dof%size()
+       call device_memcpy(c%G11, c%G11_d, n, DEVICE_TO_HOST, sync = .false.)
+       call device_memcpy(c%G22, c%G22_d, n, DEVICE_TO_HOST, sync = .false.)
+       call device_memcpy(c%G33, c%G33_d, n, DEVICE_TO_HOST, sync = .false.)
+       call device_memcpy(c%G12, c%G12_d, n, DEVICE_TO_HOST, sync = .false.)
+       call device_memcpy(c%G13, c%G13_d, n, DEVICE_TO_HOST, sync = .false.)
+       call device_memcpy(c%G23, c%G23_d, n, DEVICE_TO_HOST, sync = .true.)
+    end if
+
+    ctol = c%geo_compression_tol
+    diff = 0.0_rp
 
     ! First step, allocate full-size lookup structure for entire mesh
     allocate(c%compression_inds(c%msh%nelv))
@@ -1412,10 +1346,13 @@ contains
 
     ! Second step, loop over all elements, compute compression mapping
     ! First entry must be itself to get started
-    m_max = 1
-    c%compression_inds(1) = 1
-    c_inds_rev = 0
-    c_inds_rev(1) = 1
+    m_max = 0
+    if (c%msh%nelv .gt. 0) then
+       m_max = 1
+       c%compression_inds(1) = 1
+       c_inds_rev = 0
+       c_inds_rev(1) = 1
+    end if
 
     ! Loop over elements, but skip first
     lxyz = c%Xh%lx * c%Xh%ly * c%Xh%lz
@@ -1427,11 +1364,11 @@ contains
           do i = 1, lxyz
              ! diff += abs( \| G(i,:,:,e) - G(i,:,:,reverse(m)) \|_l1 )
              diff = diff + abs(c%G11(i,1,1,e) - c%G11(i,1,1,c_inds_rev(m))) &
-                         + 2.0*abs(c%G12(i,1,1,e) - c%G12(i,1,1,c_inds_rev(m))) &
-                         + 2.0*abs(c%G13(i,1,1,e) - c%G13(i,1,1,c_inds_rev(m))) &
-                         + abs(c%G22(i,1,1,e) - c%G22(i,1,1,c_inds_rev(m))) &
-                         + 2.0*abs(c%G23(i,1,1,e) - c%G23(i,1,1,c_inds_rev(m))) &
-                         + abs(c%G33(i,1,1,e) - c%G33(i,1,1,c_inds_rev(m)))
+                  + 2.0_rp*abs(c%G12(i,1,1,e) - c%G12(i,1,1,c_inds_rev(m))) &
+                  + 2.0_rp*abs(c%G13(i,1,1,e) - c%G13(i,1,1,c_inds_rev(m))) &
+                  + abs(c%G22(i,1,1,e) - c%G22(i,1,1,c_inds_rev(m))) &
+                  + 2.0_rp*abs(c%G23(i,1,1,e) - c%G23(i,1,1,c_inds_rev(m))) &
+                  + abs(c%G33(i,1,1,e) - c%G33(i,1,1,c_inds_rev(m)))
           end do
 
           ! match is found; mapping(e) is redundant
@@ -1441,39 +1378,132 @@ contains
           end if
        end do
 
-       ! never found a match
-       if ( diff .gt. ctol ) then
+       ! never found a match, written so that a NaN never matches either
+       if (.not. (diff .le. ctol)) then
           m_max = m_max + 1
           c%compression_inds(e) = m_max
           c_inds_rev(m_max) = e
        end if
     end do
 
-    write(*,*)
-    write(*,*) '------Mapping Compression-----'
-    write(*,*) 'Compressed from ', c%msh%nelv, ' to ', m_max
-
-    ! Third step, allocate and fill Gij_compressed objects
-    allocate(c%G11_compressed(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
-    allocate(c%G22_compressed(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
-    allocate(c%G33_compressed(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
-    allocate(c%G12_compressed(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
-    allocate(c%G13_compressed(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
-    allocate(c%G23_compressed(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
+    ! Third step, allocate and fill Gij_compr objects
+    allocate(c%G11_compr(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
+    allocate(c%G22_compr(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
+    allocate(c%G33_compr(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
+    allocate(c%G12_compr(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
+    allocate(c%G13_compr(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
+    allocate(c%G23_compr(c%Xh%lx, c%Xh%ly, c%Xh%lz, m_max))
     do m = 1, m_max
        do i = 1, lxyz
-          c%G11_compressed(i,1,1,m) = c%G11(i,1,1,c_inds_rev(m))
-          c%G22_compressed(i,1,1,m) = c%G22(i,1,1,c_inds_rev(m))
-          c%G33_compressed(i,1,1,m) = c%G33(i,1,1,c_inds_rev(m))
-          c%G12_compressed(i,1,1,m) = c%G12(i,1,1,c_inds_rev(m))
-          c%G13_compressed(i,1,1,m) = c%G13(i,1,1,c_inds_rev(m))
-          c%G23_compressed(i,1,1,m) = c%G23(i,1,1,c_inds_rev(m))
+          c%G11_compr(i,1,1,m) = c%G11(i,1,1,c_inds_rev(m))
+          c%G22_compr(i,1,1,m) = c%G22(i,1,1,c_inds_rev(m))
+          c%G33_compr(i,1,1,m) = c%G33(i,1,1,c_inds_rev(m))
+          c%G12_compr(i,1,1,m) = c%G12(i,1,1,c_inds_rev(m))
+          c%G13_compr(i,1,1,m) = c%G13(i,1,1,c_inds_rev(m))
+          c%G23_compr(i,1,1,m) = c%G23(i,1,1,c_inds_rev(m))
        end do
     end do
 
     deallocate(c_inds_rev)
 
-  end subroutine coef_generate_geo_compressed
+    if (NEKO_BCKND_DEVICE .eq. 1) then
+       n = lxyz * m_max
+       call device_map(c%G11_compr, c%G11_compr_d, n)
+       call device_map(c%G22_compr, c%G22_compr_d, n)
+       call device_map(c%G33_compr, c%G33_compr_d, n)
+       call device_map(c%G12_compr, c%G12_compr_d, n)
+       call device_map(c%G13_compr, c%G13_compr_d, n)
+       call device_map(c%G23_compr, c%G23_compr_d, n)
+       call device_map(c%compression_inds, c%compression_inds_d, c%msh%nelv)
+       call device_memcpy(c%G11_compr, c%G11_compr_d, n, HOST_TO_DEVICE, &
+            sync = .false.)
+       call device_memcpy(c%G22_compr, c%G22_compr_d, n, HOST_TO_DEVICE, &
+            sync = .false.)
+       call device_memcpy(c%G33_compr, c%G33_compr_d, n, HOST_TO_DEVICE, &
+            sync = .false.)
+       call device_memcpy(c%G12_compr, c%G12_compr_d, n, HOST_TO_DEVICE, &
+            sync = .false.)
+       call device_memcpy(c%G13_compr, c%G13_compr_d, n, HOST_TO_DEVICE, &
+            sync = .false.)
+       call device_memcpy(c%G23_compr, c%G23_compr_d, n, HOST_TO_DEVICE, &
+            sync = .false.)
+       call device_memcpy(c%compression_inds, c%compression_inds_d, &
+            c%msh%nelv, HOST_TO_DEVICE, sync = .true.)
+    end if
+
+    if (verbose) then
+       stats(1) = c%msh%nelv
+       stats(2) = m_max
+       call MPI_Allreduce(stats, glb_stats, 2, MPI_INTEGER, MPI_SUM, &
+            NEKO_COMM, ierr)
+
+       call neko_log%section('Compressed G')
+       write(log_buf, '(A,I0)') 'Copies     : ', glb_stats(2)
+       call neko_log%message(log_buf)
+       write(log_buf, '(A,I0)') 'Elements   : ', glb_stats(1)
+       call neko_log%message(log_buf)
+       write(log_buf, '(A,ES12.5)') 'Tolerance  : ', ctol
+       call neko_log%message(log_buf)
+       call neko_log%end_section()
+    end if
+
+  end subroutine coef_generate_geo_compr
+
+  !> Release the compressed geometric factors.
+  subroutine coef_free_geo_compr(c)
+    type(coef_t), intent(inout) :: c
+
+    if (allocated(c%compression_inds)) then
+       if (NEKO_BCKND_DEVICE .eq. 1) then
+          call device_unmap(c%compression_inds, c%compression_inds_d)
+       end if
+       deallocate(c%compression_inds)
+    end if
+
+    if (allocated(c%G11_compr)) then
+       if (NEKO_BCKND_DEVICE .eq. 1) then
+          call device_unmap(c%G11_compr, c%G11_compr_d)
+       end if
+       deallocate(c%G11_compr)
+    end if
+
+    if (allocated(c%G22_compr)) then
+       if (NEKO_BCKND_DEVICE .eq. 1) then
+          call device_unmap(c%G22_compr, c%G22_compr_d)
+       end if
+       deallocate(c%G22_compr)
+    end if
+
+    if (allocated(c%G33_compr)) then
+       if (NEKO_BCKND_DEVICE .eq. 1) then
+          call device_unmap(c%G33_compr, c%G33_compr_d)
+       end if
+       deallocate(c%G33_compr)
+    end if
+
+    if (allocated(c%G12_compr)) then
+       if (NEKO_BCKND_DEVICE .eq. 1) then
+          call device_unmap(c%G12_compr, c%G12_compr_d)
+       end if
+       deallocate(c%G12_compr)
+    end if
+
+    if (allocated(c%G13_compr)) then
+       if (NEKO_BCKND_DEVICE .eq. 1) then
+          call device_unmap(c%G13_compr, c%G13_compr_d)
+       end if
+       deallocate(c%G13_compr)
+    end if
+
+    if (allocated(c%G23_compr)) then
+       if (NEKO_BCKND_DEVICE .eq. 1) then
+          call device_unmap(c%G23_compr, c%G23_compr_d)
+       end if
+       deallocate(c%G23_compr)
+    end if
+
+
+  end subroutine coef_free_geo_compr
 
   !> Generate mass matrix B for the given mesh and space
   !! @note This is also a stapleholder, we need to go through the coef class properly.
@@ -1506,6 +1536,17 @@ contains
        !$omp end parallel do
     end if
 
+    !>  @todo cleanup once we have device math in place
+    if (NEKO_BCKND_DEVICE .eq. 1) then
+       c%volume = device_glsum(c%B_d, ntot)
+    else
+       c%volume = glsum(c%B, ntot)
+    end if
+
+    if (c%volume .le. 0.0_rp) then
+       call neko_error('Mesh has non-positive volume')
+    end if
+
     ! Neither Binv nor the volume is read when only applying an operator,
     ! and assembling Binv costs a gather-scatter round on top of that.
     if (c%scope .ne. COEF_FULL) return
@@ -1523,12 +1564,6 @@ contains
        call invcol1(c%Binv, ntot)
     end if
 
-    !>  @todo cleanup once we have device math in place
-    if (NEKO_BCKND_DEVICE .eq. 1) then
-       c%volume = device_glsum(c%B_d, ntot)
-    else
-       c%volume = glsum(c%B, ntot)
-    end if
 
   end subroutine coef_generate_mass
 
@@ -1813,8 +1848,8 @@ contains
                    un = this%get_normal(i, j, k, pe, pf)
                    len = sqrt(un(1) * un(1) + un(2) * un(2))
                    if (len .gt. NEKO_EPS) then
-                      d = this%dof%y(i, j, k, pe) * un(1) &
-                           - this%dof%x(i, j, k, pe) * un(2)
+                      d = this%dof%y%x(i, j, k, pe) * un(1) &
+                           - this%dof%x%x(i, j, k, pe) * un(2)
 
                       this%cyc_msk(nc) = linear_index(i, j, k, pe, lx, ly, lz)
                       this%R11(nc) = un(1) / len * sign(1.0_rp, d)
@@ -1859,6 +1894,9 @@ contains
 
     call coef_generate_dxyzdrst(this)
     call coef_generate_geo(this)
+    if (this%geo_compression) then
+       call coef_generate_geo_compr(this, .false.)
+    end if
     call coef_generate_area_and_normal(this)
     call coef_generate_mass(this)
     if (this%cyclic) then

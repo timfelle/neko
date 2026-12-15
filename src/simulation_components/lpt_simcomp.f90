@@ -36,7 +36,9 @@ module lpt_simcomp
   use simulation_component, only : simulation_component_t
   use case, only : case_t
   use time_state, only : time_state_t
+  use num_types, only : dp
   use lpt, only : lpt_t
+  use profiler, only : profiler_start_region, profiler_end_region
   implicit none
   private
 
@@ -53,6 +55,8 @@ module lpt_simcomp
      procedure, pass(this) :: preprocess_ => lpt_simcomp_preprocess
      !> Main compute hook.
      procedure, pass(this) :: compute_ => lpt_simcomp_compute
+     !> The time until the next scheduled execution, output included.
+     procedure, pass(this) :: time_to_next => lpt_simcomp_time_to_next
   end type lpt_simcomp_t
 
 contains
@@ -71,6 +75,21 @@ contains
     this%name = this%lpt%name
   end subroutine lpt_simcomp_init_from_json
 
+  !> The time until the next scheduled execution, including the output of
+  !! the particle tracker, which is driven by a controller of its own.
+  !! @param time The current time.
+  function lpt_simcomp_time_to_next(this, time) result(t)
+    class(lpt_simcomp_t), intent(in) :: this
+    type(time_state_t), intent(in) :: time
+    real(kind=dp) :: t
+
+    t = min(this%preprocess_controller%time_to_next(time), &
+         this%compute_controller%time_to_next(time), &
+         this%output_controller%time_to_next(time), &
+         this%lpt%output_controller%time_to_next(time))
+
+  end function lpt_simcomp_time_to_next
+
   !> Free the component.
   subroutine lpt_simcomp_free(this)
     class(lpt_simcomp_t), intent(inout) :: this
@@ -85,6 +104,7 @@ contains
     type(time_state_t), intent(in) :: time
 
     call this%lpt%preprocess(time)
+
   end subroutine lpt_simcomp_preprocess
 
   !> Update LPT after the fluid solve.
@@ -93,6 +113,7 @@ contains
     type(time_state_t), intent(in) :: time
 
     call this%lpt%compute(time)
+
   end subroutine lpt_simcomp_compute
 
 end module lpt_simcomp

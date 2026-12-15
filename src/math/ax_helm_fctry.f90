@@ -34,27 +34,38 @@ submodule (ax_product) ax_helm_fctry
   use neko_config, only : NEKO_BCKND_SX, NEKO_BCKND_XSMM, &
        NEKO_BCKND_DEVICE, NEKO_BCKND_CUDA, NEKO_BCKND_HIP
   use ax_helm_device, only : ax_helm_device_t
+  use ax_helm_compr_device, only : ax_helm_compr_device_t
   use ax_helm_xsmm, only : ax_helm_xsmm_t
   use ax_helm_sx, only : ax_helm_sx_t
+  use ax_helm_compr_sx, only : ax_helm_compr_sx_t
   use ax_helm, only : ax_helm_t
   use ax_helm_cpu, only : ax_helm_cpu_t
+  use ax_helm_compr_cpu, only : ax_helm_compr_cpu_t
   use ax_helm_full_cpu, only : ax_helm_full_cpu_t
   use ax_helm_full_device, only : ax_helm_full_device_t
   use ax_helm_svv_one_sided_cpu, only : ax_helm_svv_one_sided_cpu_t
+  use ax_helm_svv_factorized_cpu, only : ax_helm_svv_factorized_cpu_t
   use ax_helm_svv_one_sided_device, only : ax_helm_svv_one_sided_device_t
+  use ax_helm_svv_factorized_device, only : ax_helm_svv_factorized_device_t
   use ax_helm_svv_one_sided_full_cpu, only : ax_helm_svv_one_sided_full_cpu_t
+  use ax_helm_svv_factorized_full_cpu, only : ax_helm_svv_factorized_full_cpu_t
   use ax_helm_svv_one_sided_full_device, only : &
        ax_helm_svv_one_sided_full_device_t
+  use ax_helm_svv_factorized_full_device, only : &
+       ax_helm_svv_factorized_full_device_t
   use spectral_vanishing_viscosity, only : svv_t
   use utils, only : neko_type_error, neko_type_registration_error
   implicit none
 
   ! List of all possible types created by the allocator routine
-  character(len=20) :: AX_HELM_KNOWN_TYPES(4) = [character(len=20) :: &
+  character(len=20) :: AX_HELM_KNOWN_TYPES(7) = [character(len=20) :: &
        "standard", &
        "full", &
-       "standard_svv", &
-       "full_svv"]
+       "one_sided_svv", &
+       "full_one_sided_svv", &
+       "factorized_svv", &
+       "full_factorized_svv", &
+       "standard_compr"]
 
 contains
 
@@ -83,6 +94,18 @@ contains
        else
           allocate(ax_helm_cpu_t::object)
        end if
+    case ("standard_compr")
+       ! The XSMM backend has no compressed product and computes the
+       ! standard one
+       if (NEKO_BCKND_SX .eq. 1) then
+          allocate(ax_helm_compr_sx_t::object)
+       else if (NEKO_BCKND_XSMM .eq. 1) then
+          allocate(ax_helm_xsmm_t::object)
+       else if (NEKO_BCKND_DEVICE .eq. 1) then
+          allocate(ax_helm_compr_device_t::object)
+       else
+          allocate(ax_helm_compr_cpu_t::object)
+       end if
     case ("full")
        if (NEKO_BCKND_XSMM .eq. 1) then
           call neko_error("Full stress formulation is only available " // &
@@ -92,7 +115,7 @@ contains
        else
           allocate(ax_helm_full_cpu_t::object)
        end if
-    case ("standard_svv")
+    case ("one_sided_svv", "factorized_svv")
        if (NEKO_BCKND_SX .eq. 1 .or. NEKO_BCKND_XSMM .eq. 1) then
           call neko_error("SVV is not available with the SX or " // &
                "XSMM backend")
@@ -101,11 +124,19 @@ contains
              call neko_error("SVV is only available on CPU, " // &
                   "CUDA, and HIP backends")
           end if
-          allocate(ax_helm_svv_one_sided_device_t::object)
+          if (trim(type_name) .eq. "factorized_svv") then
+             allocate(ax_helm_svv_factorized_device_t::object)
+          else
+             allocate(ax_helm_svv_one_sided_device_t::object)
+          end if
        else
-          allocate(ax_helm_svv_one_sided_cpu_t::object)
+          if (trim(type_name) .eq. "factorized_svv") then
+             allocate(ax_helm_svv_factorized_cpu_t::object)
+          else
+             allocate(ax_helm_svv_one_sided_cpu_t::object)
+          end if
        end if
-    case ("full_svv")
+    case ("full_one_sided_svv", "full_factorized_svv")
        if (NEKO_BCKND_SX .eq. 1 .or. NEKO_BCKND_XSMM .eq. 1) then
           call neko_error("Full stress formulation is only available &
           &on the CPU and device")
@@ -114,9 +145,17 @@ contains
              call neko_error("Full-stress SVV is only " // &
                   "available on CPU, CUDA, and HIP backends")
           end if
-          allocate(ax_helm_svv_one_sided_full_device_t::object)
+          if (trim(type_name) .eq. "full_factorized_svv") then
+             allocate(ax_helm_svv_factorized_full_device_t::object)
+          else
+             allocate(ax_helm_svv_one_sided_full_device_t::object)
+          end if
        else
-          allocate(ax_helm_svv_one_sided_full_cpu_t::object)
+          if (trim(type_name) .eq. "full_factorized_svv") then
+             allocate(ax_helm_svv_factorized_full_cpu_t::object)
+          else
+             allocate(ax_helm_svv_one_sided_full_cpu_t::object)
+          end if
        end if
     case default
        do i = 1, ax_helm_registry_size

@@ -144,6 +144,13 @@ __kernel void ax_helm_kernel_lx##LX(__global real * __restrict__ w,            \
   }                                                                            \
 }
 
+/*
+ * Reals of work-group local memory the kernel needs at a given size.
+ * A size beyond the 32 KB every device must provide, in double
+ * precision, is built only where it fits, see opencl_kernel_jit.
+ */
+#define AX_HELM_LOCAL_MEM(LX) (4 * LX * LX * LX + 6 * LX * LX)
+
 DEFINE_AX_HELM_KERNEL(2, 256)
 DEFINE_AX_HELM_KERNEL(3, 256)
 DEFINE_AX_HELM_KERNEL(4, 256)
@@ -152,9 +159,15 @@ DEFINE_AX_HELM_KERNEL(6, 256)
 DEFINE_AX_HELM_KERNEL(7, 256)
 DEFINE_AX_HELM_KERNEL(8, 256)
 DEFINE_AX_HELM_KERNEL(9, 256)
+#if AX_HELM_LOCAL_MEM(10) <= NEKO_LOCAL_MEM_REALS
 DEFINE_AX_HELM_KERNEL(10, 256)
+#endif
+#if AX_HELM_LOCAL_MEM(11) <= NEKO_LOCAL_MEM_REALS
 DEFINE_AX_HELM_KERNEL(11, 256)
+#endif
+#if AX_HELM_LOCAL_MEM(12) <= NEKO_LOCAL_MEM_REALS
 DEFINE_AX_HELM_KERNEL(12, 256)
+#endif
 
 
 #define DEFINE_AX_HELM_KERNEL_KSTEP(LX)                                        \
@@ -473,5 +486,32 @@ DEFINE_AX_HELM_KERNEL_VECTOR_KSTEP(13)
 DEFINE_AX_HELM_KERNEL_VECTOR_KSTEP(14)
 DEFINE_AX_HELM_KERNEL_VECTOR_KSTEP(15)
 DEFINE_AX_HELM_KERNEL_VECTOR_KSTEP(16)
+
+/**
+ * Apply the mass term \f$ h_2 B u \f$ to all three components at once.
+ * Reading h2 and B once for the three components rather than once each,
+ * as three separate addcol4 calls would.
+ */
+__kernel
+void ax_helm_kernel_vector_part2(__global real * __restrict__ au,
+                                 __global real * __restrict__ av,
+                                 __global real * __restrict__ aw,
+                                 __global const real * __restrict__ u,
+                                 __global const real * __restrict__ v,
+                                 __global const real * __restrict__ w,
+                                 __global const real * __restrict__ h2,
+                                 __global const real * __restrict__ B,
+                                 const int n) {
+
+  const int idx = get_global_id(0);
+  const int str = get_global_size(0);
+
+  for (int i = idx; i < n; i += str) {
+    au[i] = au[i] + h2[i] * B[i] * u[i];
+    av[i] = av[i] + h2[i] * B[i] * v[i];
+    aw[i] = aw[i] + h2[i] * B[i] * w[i];
+  }
+
+}
 
 #endif // __MATH_AX_HELM_KERNEL_CL__

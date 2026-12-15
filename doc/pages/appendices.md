@@ -6,8 +6,6 @@ The appendices contain a few extra pages that are not directly related to the us
 of the code. But can be useful for users and developers alike.
 
 - [Environmental variable reference](@ref appendices_env-var)
-- \subpage governing-equations
-- \subpage mixed-bc-resolution
 - \subpage nmsh-format
 - \subpage fld-format
 - \subpage publications
@@ -22,10 +20,13 @@ of the code. But can be useful for users and developers alike.
 | `NEKO_CHUNKS`            | Pin the 1d chunk size candidate (0 to 3)                              | Unset (swept) |
 | `NEKO_DMMA_NW`           | Pin the `DMMA` warps per block candidate (0, 1 or 2)                  | Unset (swept) |
 | `NEKO_DMMA_TMA_NW`       | Pin the `DMMA_TMA` / `DMMA_TMA_BATCH` warps per block candidate (0, 1 or 2) | Unset (swept) |
-| `NEKO_MFMA_NWF`          | Pin the `MFMA` wavefronts per block candidate (0 to 3)                | Unset (swept) |
+| `NEKO_MFMA_NWF`          | Pin the `MFMA` wavefronts per block candidate (0 to 4)                | Unset (swept) |
+| `NEKO_MFMA_TILE`         | Pin the `MFMA` matrix core tile candidate (0 or 1)                    | Unset (swept) |
 | `NEKO_MFMA_TUNE`         | Sweep the matrix core variants on the HIP backend (boolean)           | 1             |
 | `NEKO_TUNE_ROUNDS`       | Interleaved sampling rounds used by the operator auto-tuner           | 3             |
 | `NEKO_TUNE_ITERS`        | Kernel launches timed per candidate per round                        | 100           |
+| `NEKO_TUNE_VERIFY`       | Verify every HIP tuner candidate against the reference before timing (boolean) | 1 |
+| `NEKO_TUNE_VERIFY_TOL`   | Relative max-norm tolerance of that verification                      | `1e-4` (sp), `1e-10` (dp) |
 | `NEKO_LOG_FILE`          | Log file name, uses `stdout` if not set.                              | Unset         |
 | `NEKO_LOG_TAB_SIZE`      | Number of spaces added for each level of indentation in the log file. | 1             |
 | `NEKO_LOG_LEVEL`         | Log verbosity level (integer > 0, default: 1)                         | Unset         |
@@ -79,13 +80,15 @@ nothing left to measure and the search is skipped outright.
   scalar operator has no such variant and reports the value as invalid.
 
 - `NEKO_AUTOTUNE=MFMA`  : the HIP counterpart of `DMMA` --- always use the
-  matrix core variant, sweeping its wavefronts per block unless
-  `NEKO_MFMA_NWF` pins one. Available for the Helmholtz operator `Ax`
-  (scalar only), `opgrad`, `dudxyz`, `conv1` and `cdtp`. Either precision,
+  matrix core variant, sweeping its wavefronts per block --- and, for the
+  Helmholtz operator, its matrix core tile --- unless `NEKO_MFMA_NWF` or
+  `NEKO_MFMA_TILE` pins one. Available for the Helmholtz operator `Ax`
+  (scalar and vector), `opgrad`, `dudxyz`, `conv1` and `cdtp`. Either precision,
   `4 <= lx <= 12`, on a gfx90a or gfx942 device.
 
 The vector Helmholtz operator has no 1d formulation, so `1D` and `KSTEP`
-both pin it to its kstep variant, and it has no matrix core variant on HIP.
+both pin it to its kstep variant. It does have a matrix core variant on
+HIP, which `MFMA` pins as it does the scalar one.
 
 Any other value is reported as an error and the search runs as usual.
 `DMMA` on a build or a device without fp64 tensor cores, or `MFMA` on one
@@ -125,6 +128,39 @@ is one element per block, i.e. the unblocked geometry, which makes
 `NEKO_AUTOTUNE=KSTEP NEKO_EB=0` the A/B baseline for the blocking.
 Values outside the valid range fall back to `0`.
 
+`NEKO_MFMA_TILE` pins which matrix core tile the contraction is issued
+on, which the tuner otherwise sweeps: `0` is the precision's batched tile,
+`4x4x4` in double precision and `4x4x1` in single, and `1` the `16x16x4`
+one. A build with `-DMFMA_F64_USE_16X16` or `-DMFMA_F32_USE_16X16` has
+only the `16x16x4` tile in that precision, and the sweep measures the tile
+only where the two differ. Every operator with a matrix core strategy
+carries this dimension: the scalar, vector and compressible Helmholtz
+operators, `opgrad`, `dudxyz`, `conv1` and `cdtp`.
+
+Which tile is faster is not obvious and used to be fixed at build time.
+In double precision the batched 4x4x4 tile fills `M = lx < 16` exactly
+where the 16x16x4 one wastes half its rows at `lx = 8`, but it runs at half
+the FLOP rate, owes four cycles on each step of an accumulate chain where
+the large tile owes none, and re-reads its second operand once per M-tile.
+Those cancel around `lx = 8` and favour the large tile above it. In single
+precision the batched 4x4x1 tile runs at the full rate with a free
+accumulate chain and batches several low order elements into one
+instruction, so the accounting favours it everywhere, but its layout is
+documented rather than measured. Either way the tuner measures both rather
+than taking an argument on faith, and verifies each against the reference
+formulation before it may win. The cost is tuning time: ten matrix core
+candidates per order in either precision, five wavefront counts on each
+tile.
+
+`NEKO_TUNE_VERIFY` switches the verification pass that precedes every HIP
+sweep: each candidate is run once on a synthetic non-zero input and
+compared with the reference formulation's result, and one whose max-norm
+difference exceeds `NEKO_TUNE_VERIFY_TOL` times the reference's max-norm is
+logged as `REJECTED` and excluded from the comparison. It is on by default
+and exists because a wrong but symmetric operator still lets the solver
+converge, to the solution of a different system.
+build times eight matrix core candidates per order instead of four.
+
 `NEKO_DMMA_NW` pins one of the instantiated warps per block candidates
 of the tensor core variant;
 candidates `0`, `1` and `2` are 2, 4 and 8 warps. Values outside the
@@ -138,8 +174,9 @@ On HIP that count also fixes the elements per block, and the two cannot
 be set independently: a contraction offers only `ceil(lx*lx/16)` column
 groups of wavefront-parallel work, so the block covers as many elements
 as that leaves wavefronts for --- rounded down to a power of two, so that
-it divides `nwf` --- and the rest cooperate on each. At `lx = 8` the top
-candidate is eight wavefronts on one element, at `lx = 4` it is eight
+it divides `nwf` --- and the rest cooperate on each. At `lx = 8`, where a
+contraction offers four column groups, the top candidate is two elements
+with four wavefronts each; at `lx = 4`, where it offers one, it is eight
 elements with one wavefront each.
 
 `NEKO_TUNE_ROUNDS` and `NEKO_TUNE_ITERS` control the sampling, and

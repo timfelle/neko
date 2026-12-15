@@ -35,20 +35,17 @@
 module scalar_scheme
   use gather_scatter, only : gs_t
   use checkpoint, only : chkp_t
+  use checkpoint_payload, only : checkpoint_payload_t
   use num_types, only : rp
   use field, only : field_t
   use field_list, only : field_list_t
   use space, only : space_t
   use dofmap, only : dofmap_t
-  use krylov, only : ksp_t, krylov_solver_factory, KSP_MAX_ITER, ksp_monitor_t
+  use krylov, only : ksp_t, krylov_solver_factory, ksp_monitor_t
   use coefs, only : coef_t
-  use jacobi, only : jacobi_t
-  use device_jacobi, only : device_jacobi_t
-  use sx_jacobi, only : sx_jacobi_t
-  use hsmg, only : hsmg_t
   use bc_list, only : bc_list_t
   use bc, only : bc_t
-  use precon, only : pc_t, precon_allocator, precon_destroy
+  use precon, only : pc_t, precon_factory
   use mesh, only : mesh_t
   use time_scheme_controller, only : time_scheme_controller_t
   use logger, only : neko_log, LOG_SIZE, NEKO_LOG_VERBOSE
@@ -58,7 +55,7 @@ module scalar_scheme
   use json_module, only : json_file
   use user_intf, only : user_t, dummy_user_material_properties, &
        user_material_properties_intf
-  use utils, only : neko_error
+  use utils, only : neko_error, NEKO_TYPENAME_LEN
   use scalar_source_term, only : scalar_source_term_t
   use field_series, only : field_series_t
   use field_math, only : field_cmult2, field_col3, field_cfill, field_add3, &
@@ -110,8 +107,6 @@ module scalar_scheme
      class(pc_t), allocatable :: pc
      !> List of boundary conditions, including the user one.
      type(bc_list_t) :: bcs
-     !> Case parameters.
-     type(json_file), pointer :: params => null()
      !> Mesh.
      type(mesh_t), pointer :: msh => null()
      !> Checkpoint for restarts.
@@ -136,6 +131,8 @@ module scalar_scheme
           user_material_properties => null()
      !> Freeze the scheme, i.e. do nothing in step()
      logical :: freeze = .false.
+     !> Whether to stop the run when a solve does not converge.
+     logical :: strict_convergence = .false.
      !> Whether spectral vanishing viscosity is enabled.
      logical :: svv_enabled = .false.
      !> Spectral vanishing viscosity data.
@@ -269,11 +266,8 @@ module scalar_scheme
      !! @param ulag, vlag, wlag The lagged velocity fields.
      !! @param time_scheme The time scheme controller.
      !! @param rho The density field.
-     !! @param checkpoint_index Position of the scalar in checkpoint storage.
-     !! @param n_scalars Total number of scalar schemes.
      module subroutine scalar_scheme_factory(object, msh, coef, gs, params, &
-          numerics_params, user, chkp, ulag, vlag, wlag, time_scheme, rho, &
-          checkpoint_index, n_scalars)
+          numerics_params, user, chkp, ulag, vlag, wlag, time_scheme, rho)
        class(scalar_scheme_t), allocatable, intent(inout) :: object
        type(mesh_t), target, intent(in) :: msh
        type(coef_t), target, intent(in) :: coef
@@ -285,8 +279,6 @@ module scalar_scheme
        type(field_series_t), target, intent(in) :: ulag, vlag, wlag
        type(time_scheme_controller_t), target, intent(in) :: time_scheme
        type(field_t), target, intent(in) :: rho
-       integer, intent(in) :: checkpoint_index
-       integer, intent(in) :: n_scalars
      end subroutine scalar_scheme_factory
   end interface
 
@@ -325,7 +317,7 @@ module scalar_scheme
   ! A name-allocator pair for user-defined types. A helper type to define a
   ! registry of custom allocators.
   type scalar_scheme_allocator_entry
-     character(len=20) :: type_name
+     character(len=NEKO_TYPENAME_LEN) :: type_name
      procedure(scalar_scheme_allocate), pointer, nopass :: allocator
   end type scalar_scheme_allocator_entry
 
@@ -359,12 +351,11 @@ contains
     ! IO buffer for log output
     character(len=LOG_SIZE) :: log_buf
     ! Variables for retrieving json parameters
-    logical :: logical_val
     real(kind=rp) :: real_val, solver_abstol
-    integer :: integer_val, ierr
+    integer :: ierr
     character(len=:), allocatable :: solver_type, solver_precon
     type(json_file) :: precon_params
-    type(json_file) :: json_subdict
+    type(json_file) :: json_subdict, solver_params
     logical :: nut_dependency
 
     this%u => neko_registry%get_field('u')
@@ -379,6 +370,10 @@ contains
 
     ! Set the freeze flag
     call json_get_or_default(params, 'freeze', this%freeze, .false.)
+
+    ! Strict convergence for the scalar solver
+    call json_get_or_default(params, 'strict_convergence', &
+         this%strict_convergence, .false.)
 
     call neko_log%section('Scalar')
     call json_get(params, 'solver.type', solver_type)
@@ -407,11 +402,6 @@ contains
 
     this%Xh => this%u%Xh
     this%dm_Xh => this%u%dof
-    if (associated(this%params)) then
-       deallocate(this%params)
-    end if
-    allocate(this%params)
-    this%params = params
     this%msh => msh
 
     call neko_registry%add_field(this%dm_Xh, this%name, &
@@ -448,7 +438,7 @@ contains
     this%alphat_field_name = ""
     this%nut_field_name = ""
     if (params%valid_path('alphat')) then
-       call json_get(this%params, 'alphat', json_subdict)
+       call json_get(params, 'alphat', json_subdict)
        call json_get(json_subdict, 'nut_dependency', nut_dependency)
        if (nut_dependency) then
           call json_get_or_lookup(json_subdict, 'Pr_t', this%pr_turb)
@@ -468,17 +458,11 @@ contains
     call this%source_term%init(this%f_Xh, this%c_Xh, user, this%name)
     call this%source_term%add(params, 'source_terms')
 
-    ! todo parameter file ksp tol should be added
-    call json_get_or_lookup_or_default(params, &
-         'solver.max_iterations', &
-         integer_val, KSP_MAX_ITER)
-    call json_get_or_default(params, &
-         'solver.monitor', &
-         logical_val, .false.)
+    call json_get(params, 'solver', solver_params)
     call scalar_scheme_solver_factory(this%ksp, this%dm_Xh%size(), &
-         solver_type, integer_val, solver_abstol, logical_val)
+         solver_params)
     call scalar_scheme_precon_factory(this%pc, this%ksp, &
-         this%c_Xh, this%dm_Xh, this%gs_Xh, this%bcs, &
+         this%c_Xh, this%bcs, &
          solver_precon, precon_params)
 
     call neko_log%end_section()
@@ -486,17 +470,21 @@ contains
   end subroutine scalar_scheme_init
 
   !> Set the initial condition.
+  !! @param params The parameters of this scalar, i.e. `case.scalar` or an
+  !! element of `case.scalars`.
   !! @param user Type with user-defined procedures.
   !! @param scalar_index Index of the scalar in a field file.
-  subroutine scalar_scheme_set_initial_condition(this, user, scalar_index)
+  subroutine scalar_scheme_set_initial_condition(this, params, user, &
+       scalar_index)
     class(scalar_scheme_t), intent(inout) :: this
+    type(json_file), intent(inout) :: params
     type(user_t), intent(in) :: user
     integer, intent(in) :: scalar_index
     character(len=:), allocatable :: ic_type
     type(json_file) :: ic_params
 
-    call json_get(this%params, 'initial_condition.type', ic_type)
-    call json_get(this%params, 'initial_condition', ic_params)
+    call json_get(params, 'initial_condition.type', ic_type)
+    call json_get(params, 'initial_condition', ic_params)
 
     if (trim(ic_type) .ne. 'user') then
        call set_scalar_ic(this%s, this%c_Xh, this%gs_Xh, ic_type, &
@@ -513,16 +501,14 @@ contains
 
   !> Register this scalar scheme with the checkpoint.
   !! @param chkp Checkpoint object to register with.
-  !! @param index Position of the scalar in checkpoint storage.
-  !! @param n_scalars Total number of scalar schemes.
-  subroutine scalar_scheme_register_checkpoint(this, chkp, index, n_scalars)
+  subroutine scalar_scheme_register_checkpoint(this, chkp)
     class(scalar_scheme_t), target, intent(inout) :: this
     type(chkp_t), intent(inout) :: chkp
-    integer, intent(in) :: index
-    integer, intent(in) :: n_scalars
+    type(checkpoint_payload_t), pointer :: payload
 
-    call chkp%add_scalar(this%s, this%slag, index = index, &
-         n_scalars = n_scalars)
+    payload => chkp%add_payload("scalars/" // trim(this%name))
+    call payload%add_field(this%s)
+    call payload%add_series(this%slag)
 
   end subroutine scalar_scheme_register_checkpoint
 
@@ -545,10 +531,6 @@ contains
     nullify(this%dm_Xh)
     nullify(this%gs_Xh)
     nullify(this%c_Xh)
-    if (associated(this%params)) then
-       deallocate(this%params)
-       nullify(this%params)
-    end if
 
     if (allocated(this%ksp)) then
        call this%ksp%free()
@@ -556,7 +538,7 @@ contains
     end if
 
     if (allocated(this%pc)) then
-       call precon_destroy(this%pc)
+       call this%pc%free()
        deallocate(this%pc)
     end if
 
@@ -630,56 +612,34 @@ contains
        call neko_error('No rhs allocated')
     end if
 
-    if (.not. associated(this%params)) then
-       call neko_error('No parameters defined')
-    end if
-
     if (.not. associated(this%rho)) then
        call neko_error('No density field defined')
     end if
 
   end subroutine scalar_scheme_validate
 
-  !> Initialize a linear solver
+  !> Initialize a linear solver from its JSON solver block
   !! @note Currently only supporting Krylov solvers
-  subroutine scalar_scheme_solver_factory(ksp, n, solver, max_iter, &
-       abstol, monitor)
+  subroutine scalar_scheme_solver_factory(ksp, n, params)
     class(ksp_t), allocatable, target, intent(inout) :: ksp
     integer, intent(in), value :: n
-    integer, intent(in) :: max_iter
-    character(len=*), intent(in) :: solver
-    real(kind=rp) :: abstol
-    logical, intent(in) :: monitor
+    type(json_file), intent(inout) :: params
 
-    call krylov_solver_factory(ksp, n, solver, max_iter, &
-         abstol, monitor = monitor)
+    call krylov_solver_factory(ksp, n, params)
 
   end subroutine scalar_scheme_solver_factory
 
   !> Initialize a Krylov preconditioner
-  subroutine scalar_scheme_precon_factory(pc, ksp, coef, dof, gs, bclst, &
-       pctype, pcparams)
+  subroutine scalar_scheme_precon_factory(pc, ksp, coef, bclst, &
+       pctype, json)
     class(pc_t), allocatable, target, intent(inout) :: pc
     class(ksp_t), target, intent(inout) :: ksp
     type(coef_t), target, intent(in) :: coef
-    type(dofmap_t), target, intent(in) :: dof
-    type(gs_t), target, intent(inout) :: gs
     type(bc_list_t), target, intent(inout) :: bclst
     character(len=*) :: pctype
-    type(json_file), intent(inout) :: pcparams
+    type(json_file), intent(inout) :: json
 
-    call precon_allocator(pc, pctype)
-
-    select type (pcp => pc)
-    type is (jacobi_t)
-       call pcp%init(coef, dof, gs)
-    type is (sx_jacobi_t)
-       call pcp%init(coef, dof, gs)
-    type is (device_jacobi_t)
-       call pcp%init(coef, dof, gs)
-    type is (hsmg_t)
-       call pcp%init(coef, bclst, pcparams)
-    end select
+    call precon_factory(pc, pctype, coef, bclst, json)
 
     call ksp%set_pc(pc)
 
@@ -841,8 +801,7 @@ contains
 
   !> Constructor. Initializes the object.
   subroutine scalar_scheme_wrapper_init(this, msh, coef, gs, params, &
-       numerics_params, user, chkp, ulag, vlag, wlag, time_scheme, rho, &
-       checkpoint_index, n_scalars)
+       numerics_params, user, chkp, ulag, vlag, wlag, time_scheme, rho)
     class(scalar_scheme_wrapper_t), intent(inout) :: this
     type(mesh_t), target, intent(in) :: msh
     type(coef_t), target, intent(in) :: coef
@@ -854,13 +813,10 @@ contains
     type(field_series_t), target, intent(in) :: ulag, vlag, wlag
     type(time_scheme_controller_t), target, intent(in) :: time_scheme
     type(field_t), target, intent(in) :: rho
-    integer, intent(in) :: checkpoint_index
-    integer, intent(in) :: n_scalars
 
     call this%free()
     call scalar_scheme_factory(this%scalar, msh, coef, gs, params, &
-         numerics_params, user, chkp, ulag, vlag, wlag, time_scheme, rho, &
-         checkpoint_index, n_scalars)
+         numerics_params, user, chkp, ulag, vlag, wlag, time_scheme, rho)
 
   end subroutine scalar_scheme_wrapper_init
 

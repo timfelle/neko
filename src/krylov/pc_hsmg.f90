@@ -63,7 +63,7 @@ module hsmg
   use num_types, only : rp
   use math, only : copy, col2, add2
   use utils, only : neko_error
-  use precon, only : pc_t, precon_allocator, precon_destroy
+  use precon, only : pc_t, precon_allocator
   use ax_product, only : ax_t, ax_helm_allocator
   use gather_scatter, only : gs_t, GS_OP_ADD
   use interpolation, only : interpolator_t
@@ -76,7 +76,8 @@ module hsmg
   use sx_jacobi, only : sx_jacobi_t
   use device_jacobi, only : device_jacobi_t
   use device, only : device_map, device_event_create, device_unmap, &
-       device_event_destroy, device_get_ptr, device_event_sync
+       device_event_destroy, device_get_ptr, &
+       device_event_record, glb_cmd_queue
   use device_math, only : device_copy, device_col2, device_add2
   use profiler, only : profiler_start_region, profiler_end_region
   use space, only : space_t, GLL
@@ -146,11 +147,11 @@ module hsmg
 
 contains
 
-  subroutine hsmg_init(this, coef, bclst, hsmg_params)
+  subroutine hsmg_init(this, coef, bclst, json)
     class(hsmg_t), intent(inout), target :: this
     type(coef_t), intent(in), target :: coef
     type(bc_list_t), intent(inout), target :: bclst
-    type(json_file), intent(inout) :: hsmg_params
+    type(json_file), intent(inout) :: json
     character(len=:), allocatable :: crs_solver, crs_pc
     logical :: crs_monitor
     integer :: crs_tamg_lvls, crs_tamg_itrs, crs_tamg_cheby_degree
@@ -158,31 +159,31 @@ contains
     ! Exract coarse grid parameters
 
     ! Common parameters for the coarse grid
-    call json_get_or_default(hsmg_params, 'coarse_grid.solver', &
+    call json_get_or_default(json, 'coarse_grid.solver', &
          crs_solver, "cg")
 
     !
     ! Parameters for a Krylov based coarse grid solverthis
     !
-    call json_get_or_default(hsmg_params, 'coarse_grid.iterations', &
+    call json_get_or_default(json, 'coarse_grid.iterations', &
          this%niter, 10)
 
-    call json_get_or_default(hsmg_params, 'coarse_grid.preconditioner', &
+    call json_get_or_default(json, 'coarse_grid.preconditioner', &
          crs_pc, "jacobi")
 
-    call json_get_or_default(hsmg_params, 'coarse_grid.monitor', &
+    call json_get_or_default(json, 'coarse_grid.monitor', &
          crs_monitor, .false.)
 
     !
     ! Parameters for a tree-amg based coarse grid solver
     !
-    call json_get_or_default(hsmg_params, 'coarse_grid.levels', &
+    call json_get_or_default(json, 'coarse_grid.levels', &
          crs_tamg_lvls, 3)
 
-    call json_get_or_default(hsmg_params, 'coarse_grid.iterations', &
+    call json_get_or_default(json, 'coarse_grid.iterations', &
          crs_tamg_itrs, 1)
 
-    call json_get_or_default(hsmg_params, 'coarse_grid.cheby_degree', &
+    call json_get_or_default(json, 'coarse_grid.cheby_degree', &
          crs_tamg_cheby_degree, 4)
 
     call this%init_from_components(coef, bclst, crs_solver, crs_pc, &
@@ -284,8 +285,15 @@ contains
     call this%e_mg%init(this%dm_mg, 'work midl')
     call this%c_mg%init(this%gs_mg, COEF_OPERATOR)
 
-    ! Create backend specific Ax operator
-    call ax_helm_allocator(this%ax, type_name = "standard")
+    ! Create backend specific Ax operator. The coarse levels compress their
+    ! geometric factors when the fine level does
+    if (coef%geo_compression) then
+       call this%c_crs%enable_geo_compression(coef%geo_compression_tol)
+       call this%c_mg%enable_geo_compression(coef%geo_compression_tol)
+       call ax_helm_allocator(this%ax, type_name = "standard_compr")
+    else
+       call ax_helm_allocator(this%ax, type_name = "standard")
+    end if
 
     call this%bc_crs%init_base(this%c_crs)
     call this%bc_mg%init_base(this%c_mg)
@@ -347,11 +355,11 @@ contains
 
        select type (pc => this%pc_crs)
        type is (jacobi_t)
-          call pc%init(this%c_crs, this%dm_crs, this%gs_crs)
+          call pc%init_from_components(this%c_crs, this%dm_crs, this%gs_crs)
        type is (sx_jacobi_t)
-          call pc%init(this%c_crs, this%dm_crs, this%gs_crs)
+          call pc%init_from_components(this%c_crs, this%dm_crs, this%gs_crs)
        type is (device_jacobi_t)
-          call pc%init(this%c_crs, this%dm_crs, this%gs_crs)
+          call pc%init_from_components(this%c_crs, this%dm_crs, this%gs_crs)
        end select
 
        call krylov_solver_factory(this%crs_solver, &
@@ -460,7 +468,7 @@ contains
     end if
 
     if (allocated(this%pc_crs)) then
-       call precon_destroy(this%pc_crs)
+       call this%pc_crs%free()
     end if
 
     if (c_associated(this%hsmg_event)) then
@@ -504,7 +512,6 @@ contains
             this%msh%nelv, this%grids(2)%Xh)
        call this%grids(2)%gs_h%op(this%e%x, &
             this%grids(2)%dof%size(), GS_OP_ADD, this%gs_event)
-       call device_event_sync(this%gs_event)
        !This should probably be double checked again
        call device_copy(this%r_d, r_d, n)
        call this%bc_projector_reg%apply(this%r, n)
@@ -520,7 +527,18 @@ contains
        call device_copy(this%w_d, this%e%x_d, this%grids(2)%dof%size())
        call this%bc_projector_mg%apply(this%w, this%grids(2)%dof%size())
 
-       !$omp parallel private(thrdid, nthrds)
+       ! Both Schwarz levels run on the aux queue and depend only on what
+       ! has been queued on the global queue up to this point. Record that
+       ! point here, before the coarse grid thread starts queueing its solve
+       ! on the global queue.
+       call device_event_record(this%hsmg_event, glb_cmd_queue)
+
+       ! Only threads 0 and 1 have work here (Schwarz and coarse grid), so
+       ! ask for a team of two rather than the full team spinning at the
+       ! join. Capped by the default team size so a single-threaded run,
+       ! which initialised MPI without thread support, stays single-threaded.
+       !$omp parallel num_threads(min(2, omp_get_max_threads())) &
+       !$omp private(thrdid, nthrds)
 
        thrdid = 0
        nthrds = 1
@@ -529,15 +547,15 @@ contains
 
        if (thrdid .eq. 0) then
           call profiler_start_region('HSMG_schwarz', 9)
-          call this%grids(3)%schwarz%compute(z, this%r)
-          call this%grids(2)%schwarz%compute(this%grids(2)%e%x, this%w)
+          call this%grids(3)%schwarz%compute(z, this%r, this%hsmg_event)
+          call this%grids(2)%schwarz%compute(this%grids(2)%e%x, this%w, &
+               this%hsmg_event)
           call profiler_end_region('HSMG_schwarz', 9)
        end if
        if (nthrds .eq. 1 .or. thrdid .eq. 1) then
           call profiler_start_region('HSMG_coarse_grid', 10)
           call this%grids(1)%gs_h%op(this%wf%x, &
                this%grids(1)%dof%size(), GS_OP_ADD, this%gs_event)
-          call device_event_sync(this%gs_event)
           call this%grids(1)%bc_projector%apply(this%wf%x, &
                this%grids(1)%dof%size())
           call profiler_start_region('HSMG_coarse_solve', 11)
@@ -568,7 +586,6 @@ contains
        call device_add2(z_d, this%w_d, this%grids(3)%dof%size())
        call this%grids(3)%gs_h%op(z, this%grids(3)%dof%size(), &
             GS_OP_ADD, this%gs_event)
-       call device_event_sync(this%gs_event)
        call device_col2(z_d, this%grids(3)%coef%mult_d, &
             this%grids(3)%dof%size())
     else
